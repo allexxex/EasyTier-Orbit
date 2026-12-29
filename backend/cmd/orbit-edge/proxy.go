@@ -52,7 +52,7 @@ func allowedHTTP(r *http.Request, admin bool) bool {
 		// query containing a room number, password or other credentials.
 		return p == "/api/my-rooms" || (p == "/invite" && r.URL.RawQuery == "" && !r.URL.ForceQuery)
 	case http.MethodPost:
-		return p == "/api/register" || p == "/api/join"
+		return p == "/api/register" || p == "/api/join" || p == "/api/relay/claim"
 	case http.MethodPut:
 		id, ok := strings.CutPrefix(p, "/api/my-rooms/")
 		return ok && !strings.Contains(id, "/")
@@ -116,6 +116,11 @@ func proxy(target, socket string) http.Handler {
 				h.Set("X-Real-IP", remote.Addr().Unmap().String())
 			}
 			if socket == "" {
+				// Never use forwarded headers for discovery. Only the device
+				// registration path needs the public authority used for this request.
+				if p.In.URL.Path == "/api/register" {
+					h.Set("X-Orbit-Device-Host", p.In.Host)
+				}
 				for _, name := range []string{"Accept", "Content-Type", "Authorization", "If-Modified-Since", "If-None-Match"} {
 					if v := p.Out.Header.Get(name); v != "" {
 						h.Set(name, v)

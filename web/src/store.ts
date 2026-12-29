@@ -12,7 +12,7 @@ import {
 } from './model'
 
 export const demo = import.meta.env.MODE === 'showcase'
-const desktop = import.meta.env.MODE === 'desktop'
+export const desktop = import.meta.env.MODE === 'desktop'
 type NativeParent = Window & {
   roomsAdminRequest: (
     path: string,
@@ -156,7 +156,7 @@ function clearLogin() {
   ui.query = ''
   ui.filter = '全部'
 }
-async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   if (import.meta.env.MODE === 'showcase') return (await import('./sample')).example(path, method, body) as T
   const ticket = token
   let res: Response
@@ -216,6 +216,7 @@ export async function refresh(manual = false) {
     }
     ui.rooms = rs
     ui.devices = ds
+    settings.peers ??= []
     ui.settings = settings
     if (logs) ui.logs = logs
     if (relay) ui.relay = relay
@@ -253,6 +254,17 @@ export async function login(password: string) {
     await refresh()
   } catch (e) {
     ui.error = (e as Error).message
+  } finally {
+    ui.busy = false
+  }
+}
+export async function changeAdminPassword(current: string, next: string) {
+  if (ui.busy || !token) return
+  ui.busy = true
+  try {
+    await call<void>('password', 'POST', { current_password: current, new_password: next })
+    clearLogin()
+    notice('管理员密码已更改，请用新密码登录')
   } finally {
     ui.busy = false
   }

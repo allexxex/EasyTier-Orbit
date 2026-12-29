@@ -86,6 +86,8 @@ func TestListenerSeparation(t *testing.T) {
 func TestRefuseInvalidSetup(t *testing.T) {
 	for _, tc := range []struct{ k, v, expected string }{
 		{"LAB", "maybe", "invalid ROOMS_LAB"},
+		{"QUICK", "true", "invalid ROOMS_QUICK"},
+		{"QUICK", "invalid", "invalid ROOMS_QUICK"},
 		{"TTL", "10days", "invalid ROOMS_TTL"},
 		{"RELAY_TRANSPORT", "udp", "invalid ROOMS_RELAY_TRANSPORT"},
 		{"RELAY_TRANSPORT", "", "invalid ROOMS_RELAY_TRANSPORT"},
@@ -103,7 +105,7 @@ func TestRefuseInvalidSetup(t *testing.T) {
 				"LAB": "true", "ADMIN_PASSWORD": strings.Repeat("a", 36), "HOOK_KEY": strings.Repeat("x", 48), "WEB_TOKEN": strings.Repeat("b", 48),
 				"TTL": "24h", "CONFIG_SERVER": "udp://127.0.0.1:20900", "PEERS": "tcp://127.0.0.1:20901",
 				"TRUST_PROXY_IP": "false", "DIR": t.TempDir(), "WEB_URL": "http://127.0.0.1:20902", "CORE": "missing-test-file",
-				"RELAY_TRANSPORT": "dual",
+				"RELAY_TRANSPORT": "dual", "QUICK": "false",
 			} {
 				t.Setenv("ROOMS_"+k, v)
 			}

@@ -7,7 +7,13 @@ EasyTier Orbit 是一个独立开发的虚拟局域网客户端和房间管理�
 
 **[下载 Windows 预发布版](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.9.0) · [0.9 客户端使用说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.9.0/desktop/README.md) · [服务端部署](deploy/README.md) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)**
 
-## 0.10.0 开发版
+## 0.11.0 服务端开发版
+
+[安装管理端与独立中继](deploy/INSTALL.zh-CN.md) · [Windows 与 Xshell 快速开始](deploy/START.zh-CN.txt)
+
+在 Debian 13 x86_64 上执行 `bash /root/install-orbit.sh`，只需选择两个本机监听端口。打开 Web 面板后再配置设备入口、证书、中继和密码。每个新节点单独运行 `bash /root/install-relay.sh`，通过面板生成的配置文件或 10 分钟单次码加入。已有原版私人网络可以保留原服务和端口。
+
+## 0.10.0 客户端开发版
 
 当前分支正在开发内核版本管理，尚未发布。需要下载试用时，请使用下方的 **0.9.0 预发布版**。
 
@@ -42,7 +48,7 @@ Get-Content .\SHA256SUMS
 | [Windows 客户端](desktop/) | 同时管理多台服务器、切换房间、查看成员、网络诊断、访问原生管理入口 |
 | [Web 管理端](web/) | 管理设备、房间、成员、访问规则和中继设置 |
 | [Go 后端](backend/) | 提供独立的设备接入和管理 API，处理报到、房间成员关系和配置下发 |
-| [Linux 全新安装与配置](deploy/INSTALL.zh-CN.md) | 服务端安装工具 0.10.1，支持离线安装、单机或双中继、保留原私人网络并行部署、兼容中继的迁移与恢复 |
+| [Linux 全新安装与配置](deploy/INSTALL.zh-CN.md) | 服务端 0.11.0，管理与中继独立安装。支持原版内核自动获取与离线安装、单机或多中继、旧服务共存 |
 
 设备接入地址、管理地址与中继地址各有用途。Orbit 需要配套后端，不能将原版配置链接或中继地址直接当作设备接入地址。新部署请先用独立测试环境，并选择与现有局域网不重叠的虚拟网段。
 
@@ -76,7 +82,7 @@ python3 -IB -m unittest discover -s deploy/tests
 python3 -IB deploy/pack.py
 ```
 
-输出位于 `deploy/dist/0.10.1/`。Windows 解压 `Orbit-Hub-0.10.1-Xshell.zip` 后双击 `Copy-Hub-Command.cmd` 复制带校验的向导命令。用 Xftp 上传 `orbit-hub.run` 到服务器的 `/root/`。全新服务器另需原版 EasyTier 2.6.4 Linux x86_64 ZIP。详见[安装指南](deploy/INSTALL.zh-CN.md)及[运维说明](deploy/README.md)。
+输出位于 `deploy/dist/0.11.0/`。Windows 解压 `Orbit-Hub-0.11.0-Xshell.zip`。上传所需的 `install-orbit.sh` 或 `install-relay.sh` 到服务器 `/root/`，再双击对应的 `Copy-Hub-Command.cmd` 或 `Copy-Relay-Command.cmd` 复制带校验的命令。旧版兼容向导保留在完整构建产物中。详见[安装指南](deploy/INSTALL.zh-CN.md)及[运维说明](deploy/README.md)。
 
 ## 测试范围与使用边界
 

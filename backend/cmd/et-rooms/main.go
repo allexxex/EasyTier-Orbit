@@ -70,6 +70,10 @@ func run() error {
 	if err != nil {
 		return errors.New("invalid ROOMS_TRUST_PROXY_IP")
 	}
+	quick, err := strconv.ParseBool(env("QUICK", "false"))
+	if err != nil || quick && (lab || !trust || env("CONFIG_SERVER", "") != "" || env("PEERS", "") != "" || env("LOCAL_RELAY", "") != "") {
+		return errors.New("invalid ROOMS_QUICK deployment")
+	}
 	initialized, err := strconv.ParseBool(env("REQUIRE_INITIALIZED", "false"))
 	if err != nil {
 		return errors.New("invalid ROOMS_REQUIRE_INITIALIZED")
@@ -91,7 +95,7 @@ func run() error {
 		InitialPool: env("INITIAL_POOL", ""), InitialRegistrationPassword: env("INITIAL_REGISTRATION_PASSWORD", ""),
 		RequireInitialized: initialized,
 		RelayTransport:     rooms.RelayTransport(transport),
-		ConfigServer:       env("CONFIG_SERVER", ""), Peers: strings.Split(env("PEERS", ""), ","), Lab: lab, TTL: ttl, TrustProxyIP: trust,
+		ConfigServer:       env("CONFIG_SERVER", ""), Lab: lab, Quick: quick, TTL: ttl, TrustProxyIP: trust,
 	}
 	token := env("WEB_TOKEN", "")
 	if raw := env("NETWORK_POOL", ""); raw != "" {
@@ -99,19 +103,23 @@ func run() error {
 			o.NetworkPool = append(o.NetworkPool, strings.TrimSpace(name))
 		}
 	}
-	if len(token) < 32 || len(o.HookKey) < 32 || len(o.AdminPassword) < 12 || len(o.AdminPassword) > 72 || token == o.HookKey || token == o.AdminPassword || o.HookKey == o.AdminPassword {
+	fromStore := quick && initialized && o.AdminPassword == ""
+	if len(token) < 32 || len(o.HookKey) < 32 || !fromStore && len(o.AdminPassword) < 12 || len(o.AdminPassword) > 72 || token == o.HookKey || token == o.AdminPassword || o.HookKey == o.AdminPassword {
 		return errors.New("set distinct ROOMS_WEB_TOKEN, ROOMS_HOOK_KEY (32+ bytes) and ROOMS_ADMIN_PASSWORD (12-72 bytes)")
 	}
-	cfg, err := url.Parse(o.ConfigServer)
-	if err != nil || cfg.Hostname() == "" || cfg.User != nil || cfg.RawQuery != "" || cfg.Fragment != "" || cfg.Path != "" && cfg.Path != "/" {
-		return errors.New("ROOMS_CONFIG_SERVER requires a base URL without a token")
-	}
-	if lab {
-		if ip := net.ParseIP(cfg.Hostname()); !ip.IsLoopback() || cfg.Scheme != "udp" && cfg.Scheme != "tcp" && cfg.Scheme != "ws" {
-			return errors.New("lab config server must use a loopback address")
+	if !quick {
+		cfg, err := url.Parse(o.ConfigServer)
+		if err != nil || cfg.Hostname() == "" || cfg.User != nil || cfg.RawQuery != "" || cfg.Fragment != "" || cfg.Path != "" && cfg.Path != "/" {
+			return errors.New("ROOMS_CONFIG_SERVER requires a base URL without a token")
 		}
-	} else if cfg.Scheme != "wss" {
-		return errors.New("use a wss:// config server for non-lab devices")
+		if lab {
+			if ip := net.ParseIP(cfg.Hostname()); !ip.IsLoopback() || cfg.Scheme != "udp" && cfg.Scheme != "tcp" && cfg.Scheme != "ws" {
+				return errors.New("lab config server must use a loopback address")
+			}
+		} else if cfg.Scheme != "wss" {
+			return errors.New("use a wss:// config server for non-lab devices")
+		}
+		o.Peers = strings.Split(env("PEERS", ""), ",")
 	}
 	for i, p := range o.Peers {
 		p = strings.TrimSpace(p)
@@ -131,7 +139,7 @@ func run() error {
 	}
 	signer, err := issuer.New(issuer.Options{
 		Core: env("CORE", "easytier-core"), CLI: env("CLI", "easytier-cli"),
-		Dir: filepath.Join(dir, "issuers"), Peers: o.Peers,
+		Dir: filepath.Join(dir, "issuers"), Peers: o.Peers, PerRoomOnly: quick,
 		LocalRelay: env("LOCAL_RELAY", ""), LocalPort: uint16(port),
 	})
 	if err != nil {

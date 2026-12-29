@@ -13,14 +13,17 @@ import pack
 
 class KitTests(unittest.TestCase):
     def test_exact_handoff_and_checksum_coverage(self):
-        data = pack.xshell_kit(pack.ROOT, b"run", b"helper")
-        self.assertEqual(data, pack.xshell_kit(pack.ROOT, b"run", b"helper"))
+        scripts={"install-orbit.sh": b"run", "install-relay.sh": b"node", "Copy-Hub-Command.cmd": b"helper",
+                 "Copy-Relay-Command.cmd": b"relayhelper"}
+        data = pack.xshell_kit(pack.ROOT, scripts)
+        self.assertEqual(data, pack.xshell_kit(pack.ROOT, scripts))
         with ZipFile(BytesIO(data)) as kit:
             self.assertIsNone(kit.testzip())
-            names = {"orbit-hub.run", "Copy-Hub-Command.cmd", "INSTALL.zh-CN.md",
+            names = {*scripts, "INSTALL.zh-CN.md", "LEGACY.zh-CN.md",
                      "START.zh-CN.txt", "README.md", "SHA256SUMS"}
             self.assertCountEqual(kit.namelist(), names)
-            self.assertEqual(kit.read("orbit-hub.run"), b"run")
+            for name,data in scripts.items():
+                self.assertEqual(kit.read(name), data)
             self.assertEqual(kit.read("Copy-Hub-Command.cmd"), b"helper")
             self.assertIn(b"\r\n", kit.read("START.zh-CN.txt"))
             self.assertCountEqual(kit.read("SHA256SUMS").decode().splitlines(),
@@ -30,7 +33,8 @@ class KitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             files = (pack.FILES - pack.BINARIES) | {
-                "Copy-Hub-Command.cmd", "START.zh-CN.txt", "INSTALL.zh-CN.md", "README.md",
+                "Copy-Hub-Command.cmd", "Copy-Relay-Command.cmd", "quick.py", "standalone.py",
+                "START.zh-CN.txt", "INSTALL.zh-CN.md", "README.md", "LEGACY.zh-CN.md",
                 "hub.py", "hub.example.json", "promote.py", "upstream.py", "migrate.py"}
             for name in files:
                 (root / name).write_bytes((pack.ROOT / name).read_bytes())

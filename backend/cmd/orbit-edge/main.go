@@ -68,6 +68,10 @@ func (c *certificate) reload() error {
 	if err != nil {
 		return errors.New("unable to load ORBIT_TLS_CERT and ORBIT_TLS_KEY")
 	}
+	return c.use(pair)
+}
+
+func (c *certificate) use(pair tls.Certificate) error {
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	now := time.Now()
 	if err != nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
@@ -76,6 +80,36 @@ func (c *certificate) reload() error {
 	pair.Leaf = leaf
 	c.current.Store(&pair)
 	return nil
+}
+
+// The panel rotates a single file by rename. Never read the public and
+// private halves separately or let an incomplete rotation replace live TLS.
+func (c *certificate) refresh(path string, previous os.FileInfo) (os.FileInfo, error) {
+	if path == "" {
+		return previous, nil
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) && previous == nil {
+		return nil, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 128<<10 {
+		return previous, errors.New("invalid gateway file")
+	}
+	if previous != nil && os.SameFile(info, previous) && info.ModTime() == previous.ModTime() {
+		return previous, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return previous, err
+	}
+	pair, err := tls.X509KeyPair(data, data)
+	if err != nil {
+		return previous, err
+	}
+	if err = c.use(pair); err != nil {
+		return previous, err
+	}
+	return info, nil
 }
 
 func (c *certificate) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -104,8 +138,15 @@ func run(check bool) error {
 		return err
 	}
 	c := &certificate{certFile: os.Getenv("ORBIT_TLS_CERT"), keyFile: os.Getenv("ORBIT_TLS_KEY")}
-	if err := c.reload(); err != nil {
-		return err
+	override := os.Getenv("ORBIT_TLS_OVERRIDE")
+	active, err := c.refresh(override, nil)
+	if err != nil {
+		return errors.New("invalid panel certificate; renew via the local management tunnel")
+	}
+	if active == nil {
+		if err := c.reload(); err != nil {
+			return err
+		}
 	}
 	if check {
 		return nil
@@ -140,14 +181,29 @@ func run(check bool) error {
 			}
 		}()
 	}
+	var changes <-chan time.Time
+	if override != "" {
+		refresh := time.NewTicker(2 * time.Second)
+		defer refresh.Stop()
+		changes = refresh.C
+	}
+	reported := false
 	for {
 		select {
+		case <-changes:
+			active, err = c.refresh(override, active)
+			if err != nil && !reported {
+				log.Print("TLS refresh failed, keeping loaded certificate")
+			}
+			reported = err != nil
 		case <-failed:
 			return errors.New("TLS listener stopped unexpectedly")
 		case sig := <-signals:
 			if sig == syscall.SIGHUP {
-				if err := c.reload(); err != nil {
-					log.Print("TLS refresh failed, keeping loaded certificate")
+				if active == nil {
+					if err := c.reload(); err != nil {
+						log.Print("TLS refresh failed, keeping loaded certificate")
+					}
 				}
 				continue
 			}

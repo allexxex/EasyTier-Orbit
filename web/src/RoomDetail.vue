@@ -28,6 +28,7 @@ import {
   memberStates,
   roles,
   policies,
+  deviceOrigin,
   stamp,
   type Room,
   type Member,
@@ -35,17 +36,11 @@ import {
 import Portrait from './Portrait.vue'
 import Overlay from './Overlay.vue'
 const props = defineProps<{ r: Room }>()
-const inviteEntry = ref('')
+const inviteEntry = ref(ui.settings?.quick_setup ? ui.settings.device_url || '' : '')
 const inviteOpen = ref(false)
 const inviteURL = computed(() => {
-  const raw = inviteEntry.value.trim()
-  if (!/^https:\/\/[^/?#\\@\s%]+\/?$/i.test(raw) || /:\/?$/.test(raw) || !/^[A-Z0-9]{6}$/i.test(props.r.room_code || '')) return ''
-  try {
-    const url = new URL(raw)
-    if (url.port === '0' || url.origin.length > 1024 || url.hostname.endsWith('.') ||
-        url.origin === location.origin.replace(/\.(?=:\d+$|$)/, '')) return ''
-    return url.origin + '/invite#' + props.r.room_code
-  } catch { return '' }
+  const origin = deviceOrigin(inviteEntry.value)
+  return origin && /^[A-Z0-9]{6}$/i.test(props.r.room_code || '') ? origin + '/invite#' + props.r.room_code : ''
 })
 async function share() {
   if (!inviteURL.value) return

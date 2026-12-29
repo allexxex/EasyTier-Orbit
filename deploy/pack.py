@@ -20,12 +20,29 @@ from onefile import make_installer
 BINARIES = {"orbit-edge", "et-rooms"}
 
 
-def xshell_kit(root, runner, helper):
+def make_relay(root, version):
+    """Only the relay installer and its standard-library dependencies."""
+    prefix = f"et-orbit-node-{version}"
+    names = ["standalone.py", "upstream.py", "orbitctl.py", "layout.py", "VERSION"]
+    buf = BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
+            for name in names:
+                data = ((root/name).read_text(encoding="utf-8-sig") if name!="VERSION" else version+"\n").encode()
+                if name.endswith(".py"):
+                    compile(data,name,"exec")
+                member = tarfile.TarInfo(prefix+"/"+name)
+                member.size = len(data)
+                archive.addfile(member, BytesIO(data))
+    return make_installer(buf.getvalue(), prefix, names, "standalone")
+
+
+def xshell_kit(root, scripts):
     """A self-contained Windows handoff. No source tree, credentials or upstream ZIP."""
-    items = {"orbit-hub.run": runner, "Copy-Hub-Command.cmd": helper}
+    items = dict(scripts)
     quick = (root / "START.zh-CN.txt").read_text(encoding="utf-8-sig")
     items["START.zh-CN.txt"] = quick.replace("\n", "\r\n").encode("utf-8-sig")
-    for name in ("INSTALL.zh-CN.md", "README.md"):
+    for name in ("INSTALL.zh-CN.md", "README.md", "LEGACY.zh-CN.md"):
         items[name] = (root / name).read_text(encoding="utf-8-sig").encode()
     items["SHA256SUMS"] = "".join(
         f"{sha256(data).hexdigest()}  {name}\n" for name, data in items.items()).encode()
@@ -73,7 +90,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
     if sum(bool(target) for target in (dev06, diagnostics, relay_recovery)) > 1:
         raise ValueError("ambiguous_build_target")
     base = (root / "VERSION").read_text().strip()
-    if base != "0.10.1":
+    if base != "0.11.0":
         raise ValueError("unexpected_base_version")
     suffix = "-dev.3" if relay_recovery else "-dev.2" if diagnostics else "-dev" if dev06 else ""
     version = base + suffix
@@ -84,7 +101,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
     artifact = dist / (prefix + ".tar.gz")
     sums = dist / "SHA256SUMS"
     items = {}
-    for name in sorted(FILES | {"hub.example.json", "README.md","hub.py","promote.py","upstream.py","migrate.py"}):
+    for name in sorted(FILES | {"hub.example.json", "README.md","hub.py","promote.py","upstream.py","migrate.py","quick.py"}):
         if name in BINARIES:
             data = (binaries / name).read_bytes()
             if not data.startswith(b"\x7fELF\x02\x01") or data[18:20] != b"\x3e\x00":
@@ -121,36 +138,31 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
                 if not entry.isfile() or archive.extractfile(entry).read() != items[entry.name.split("/")[1]]:
                     raise ValueError("invalid_package_entry")
         archive_bytes = temp.read_bytes()
-        checksum = sha256(archive_bytes).hexdigest()
-        installer = dist/"orbit-hub.run"
-        runner = make_installer(archive_bytes, prefix, list(items))
-        helper = dist/"Copy-Hub-Command.cmd"
-        helper_bytes = (root/helper.name).read_bytes()
-        kit = dist/f"Orbit-Hub-{version}-Xshell.zip"
-        kit_bytes = xshell_kit(root, runner, helper_bytes)
-        checksum_data = (f"{checksum}  {artifact.name}\n"
-                         f"{sha256(runner).hexdigest()}  {installer.name}\n"
-                         f"{sha256(kit_bytes).hexdigest()}  {kit.name}\n"
-                         f"{sha256(helper_bytes).hexdigest()}  {helper.name}\n").encode()
-        candidate_sums = Path(work) / sums.name
-        candidate_sums.write_bytes(checksum_data)
-        if ((artifact.exists() and sha256(artifact.read_bytes()).hexdigest() != checksum)
-                or (installer.exists() and installer.read_bytes()!=runner)
-                or (kit.exists() and kit.read_bytes()!=kit_bytes)
-                or (helper.exists() and helper.read_bytes()!=helper_bytes)
-                or (sums.exists() and sums.read_bytes() != checksum_data)):
+        scripts = {
+            "install-orbit.sh": make_installer(archive_bytes, prefix, list(items), "quick"),
+            "install-relay.sh": make_relay(root, version),
+            "Copy-Hub-Command.cmd": (root/"Copy-Hub-Command.cmd").read_bytes(),
+            "Copy-Relay-Command.cmd": (root/"Copy-Relay-Command.cmd").read_bytes(),
+        }
+        outputs = {
+            artifact.name: archive_bytes,
+            "orbit-hub.run": make_installer(archive_bytes, prefix, list(items)),
+            **scripts,
+            f"Orbit-Hub-{version}-Xshell.zip": xshell_kit(root, scripts),
+        }
+        outputs[sums.name] = "".join(f"{sha256(data).hexdigest()}  {name}\n"
+                                      for name,data in outputs.items()).encode()
+        if any((dist/name).exists() and (dist/name).read_bytes()!=data for name,data in outputs.items()):
             raise ValueError("sealed_release_conflict: choose a new version for a different archive")
         # Both paths live on the same volume. Hard links fail if a concurrent
         # build has already created the destination.
-        if not artifact.exists():
-            artifact.hardlink_to(temp)
-        for path, content in ((installer, runner), (helper, helper_bytes), (kit, kit_bytes)):
+        for name, content in outputs.items():
+            path=dist/name
             if not path.exists():
-                candidate = Path(work)/path.name
-                candidate.write_bytes(content)
+                candidate = Path(work)/name
+                if candidate!=temp:
+                    candidate.write_bytes(content)
                 path.hardlink_to(candidate)
-        if not sums.exists():
-            sums.hardlink_to(candidate_sums)
     return artifact
 
 

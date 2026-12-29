@@ -1,57 +1,12 @@
-# EasyTier Orbit 0.10.1 · Linux 部署手册
-
-适用 Debian 13 amd64 和 systemd，配套 Orbit 0.10.0 客户端。安装文件包含管理网页、后端和设备网关。首次部署请先读[全新安装与配置](INSTALL.zh-CN.md)，其中包含双机接线、证书、客户端报到和回退步骤。
+# EasyTier Orbit 0.11.0 · Linux 部署手册
 
 ## 一键安装
 
-1. 在 Windows 解压可信来源的 Xshell 工具包。用 Xftp 二进制模式上传 `orbit-hub.run` 到服务器 `/root/orbit-hub.run`。全新主机另上传官方 `easytier-linux-x86_64-v2.6.4.zip` 到 `/root/`。已有 `/opt/easytier` 时向导默认只读校验并复制该目录里的组件，版本不符可通过 `--upstream` 指定官方 ZIP。
-2. 双击 `Copy-Hub-Command.cmd`，将带校验的命令粘贴到已核对主机名的 Xshell root 会话。只在需要额外核对中继和原版 Web 均运行时追加 ` --server2`。工具不会读取 SSH 密码。
-3. 按提示选择工作方式。预检会临时解包到 `/opt`、校验组件并试绑定端口。看到计划后输入 `INSTALL` 才写入服务，直接回车取消。安装成功应有 `PASS ready` 和 `PASS original_services_unchanged`。再次运行默认查看状态，配置相同不会重装或重置密码。
+新装请先看[双脚本安装与配置](INSTALL.zh-CN.md)。在 Debian 13 x86_64 管理机执行 `bash /root/install-orbit.sh`，仅需选择 Web 管理端口与设备接入端口。管理端启动后，在「全局设置」添加中继，在每台目标中继机执行 `bash /root/install-relay.sh`。同一台服务器可各安装一套。
 
-| 选择 | 适用情况 | 公网映射 |
-| --- | --- | --- |
-| 1 本机体验 | 只想先打开后台。设备入口和独立游戏中继均只监听服务器回环，首次确认后生成仅供本机测试的证书 | 无 |
-| 2 只安装管理端 | 已有独立的共享中继计划。填入一个或多个对外 IPv4 和端口，不启动同机游戏中继 | 设备 TCP → 18443 |
-| 3 管理端和中继 | 一台机器直接提供多房间服务。另启一个原版 EasyTier 进程，原私人中继保持运行 | 设备 TCP → 18443，游戏 TCP 和 UDP → 21010 |
-| 4 新建独立中继 | 用管理机生成的专属配置在另一台主机安装 | 游戏 TCP 和 UDP → 21010 |
-| 5 迁移原中继 | 仅限已明确启用安全模式且符合预检的双中继。输入 MIGRATE 会备份并重启原中继 | 沿用原游戏入口 |
-| 6 恢复原中继 | 输入 RESTORE 会撤销本工具的迁移并重启原中继 | 沿用原入口 |
-| 7 状态 | 查看服务、原中继和迁移标记，已安装时默认选中 | 无 |
-| 8 本机转公网 | 仅已安装且空白的本机实例支持 | 同单机选项 3 |
-
-公网模式需提前准备未占用的 NAT 映射、设备 HTTPS 地址、对应完整证书链和私钥。可以用域名，也可以用证书中包含对应 IP SAN 的地址。证书必须能通过系统信任链和主机名检查，设备也要信任该证书。脚本只询问服务器文件路径，请勿粘贴私钥内容。使用独立的新端口，尤其要检查同一个共享公网 IP 上的外部端口。脚本不配置服务商 NAT、DNS、SSH 或防火墙。
-
-**原私人中继开启 private mode 时不能直接给独立房间转发。** 选 2 不会自动改动外置中继。主控会生成带精确白名单的 `/etc/et-orbit/relay-relay1.json` 等受保护配置。需要在目标机器单独配套使用，或由管理员自行完成相应配置。只有一台服务器时，选 3 最方便。
-
-**打开后台**　在 Xshell 当前会话里添加本地转发，源地址 `127.0.0.1`，本地端口 `17980`，目标主机 `127.0.0.1`，目标端口 `17980`，仅接受本机连接。保持 SSH 会话打开，用浏览器打开 `http://127.0.0.1:17980`，或在 Orbit「添加服务器 → 管理地址」中填写这个地址。仅管理时设备接入地址可留空。如果本地端口被占用，只改本地端口并相应调整浏览器地址。不要把管理端映射到公网。
-
-仅在本人可信的终端查看 `/etc/et-orbit/first-login.json`。`admin` 是新后台密码，`registration` 是首次设备报到密码。两者独立于原版控制台。请勿外发文件或含密码的截图。联机时朋友只填写设备 HTTPS 地址，报到成功后输入房间号。
-
-**从本机体验转公网**　模式 1 会安装持久的开机服务。若准备切换到模式 3，请先不要建房、报到或调整中继和网段，保持报到密码开启。再次执行向导，选择「本机转公网」。脚本会检查状态，停止本套 Orbit 后再次核对，备份并保留身份和密码，启动失败时尝试恢复本机配置。只支持指定的空白本机实例转单机公网。准备直接使用外置中继时，首次就选 2。
-
-### 通用命令
-
-把 `sha256sum /root/orbit-hub.run` 的结果与可信清单核对，再运行向导。命令行指定动作默认只预检，另加 `--apply` 才实际执行写操作。只有迁移和恢复会重启原中继，详见[适用限制](INSTALL.zh-CN.md#旧中继迁移)。
-
-```bash
-bash /root/orbit-hub.run
-bash /root/orbit-hub.run --status
-bash /root/orbit-hub.run --local
-bash /root/orbit-hub.run --device-url https://rooms.example.org:31443 \
-  --relay-endpoint 192.0.2.10:32010 --cert /root/fullchain.pem --key /root/privkey.pem
-bash /root/orbit-hub.run --device-url https://rooms.example.org:31443 \
-  --external-relay 192.0.2.11:32011 --cert /root/fullchain.pem --key /root/privkey.pem
-bash /root/orbit-hub.run --relay-profile /root/relay-relay1.json
-bash /root/orbit-hub.run --relay-status
-bash /root/orbit-hub.run --migrate-relay /root/relay-relay1.json
-bash /root/orbit-hub.run --restore-relay
-```
-
-示例 IP 仅用于说明，请替换。`--external-relay` 可重复，外置机器的独立中继默认监听 21010 TCP 和 UDP。设备 HTTPS 和中继必须使用各自的地址。`--publish` 用于把本机实例转为公网，配合 `--device-url`、`--relay-endpoint`、`--cert`、`--key` 使用。
-
-### 只查看或停用
-
-运行 `bash /root/orbit-hub.run --status` 可复核服务。如果提示 `wrong_host_or_original_service_not_active`，先确认 Xshell 会话、原中继与原控制台进程。端口冲突或证书验证失败时请先排查原因，勿停用原来的服务。若要停用新管理端，`systemctl disable --now et-orbit.target` 会断开本套 Orbit 的用户，保留它的数据。手动恢复、备份和更换证书请参照文末。
+- 双端口模式的设备入口与中继名单保存在管理数据库。证书、报到密码和管理员密码可在面板修改。独立中继使用自己的 `et-orbit-node.service` 和 `/etc/et-orbit-node`，不属于管理机的 `et-orbit.target`。
+- 运维工具 `orbitctl.py` 的状态、备份和恢复命令仍可用于新管理端。双端口模式请通过面板换证，独立中继用 `install-relay.sh --status` 检查。备份管理端时还需在各中继机单独保护中继配置。
+- 以下静态配置、集成中继、命令行换证和本机体验转公网均属于高级部署。兼容入口 `orbit-hub.run` 仍随完整构建产物提供，详见[旧版操作说明](LEGACY.zh-CN.md)。不要在同一台主机上重复安装两套管理端。
 
 ## 先看影响
 
@@ -70,8 +25,8 @@ bash /root/orbit-hub.run --restore-relay
 ```bash
 umask 077
 sha256sum --ignore-missing -c SHA256SUMS
-tar --no-same-owner --no-same-permissions -xzf et-orbit-0.10.1-linux-amd64.tar.gz
-cd et-orbit-0.10.1-linux-amd64
+tar --no-same-owner --no-same-permissions -xzf et-orbit-0.11.0-linux-amd64.tar.gz
+cd et-orbit-0.11.0-linux-amd64
 python3 -IB orbitctl.py --version
 cp hub.example.json site.json
 python3 -IB orbitctl.py plan --config site.json
@@ -129,6 +84,6 @@ python3 -IB orbitctl.py install --config /root/relay-west.json --apply
 - 维护前执行 `python3 -IB /opt/et-orbit/current/orbitctl.py backup --apply`。停写后同步保存配置、主库、签发目录和 Web 数据库到 `/opt/et-orbit/backups` 的 root 私有子目录，之后启动并复检。备份含私钥，请另行加密保管并监控磁盘空间。
 - 在已安装的 Orbit 0.5.x、0.6.0-dev、0.6.0-dev.2、0.6.0-dev.3 或 0.6.0 上，先备份再从新版本的解压目录执行 `python3 -IB orbitctl.py upgrade --apply`。仅适用于兼容的 Orbit 部署和同一版上游内核，不接受原官方 Web 数据库。升级沿用原有环境文件，缺省的中继策略仍为双协议。管理员可在控制台选择后续新房间的策略。先核对包与原版核心，保存停写备份，再切换 current 链接并健康检查。失败时尝试恢复原版本。保留 previous 和历史版本文件。
 - 手动回滚用 `python3 -IB /opt/et-orbit/current/orbitctl.py rollback --apply`。即使当前版本的网关或其他服务已停止，也可以执行。先检查单元归属和上一版文件，再停写、备份并切换程序。继续使用当前数据，不会用旧备份覆盖新成员或撤销记录。不支持跨不兼容数据库结构自动降级。若回到 0.5.x，旧控制台不支持设置新的中继模式，后续升级仍用新版解压目录的命令。旧安装器可能无法识别 0.10.0 的发布路径。
-- 更换证书可用 `python3 -IB /opt/et-orbit/current/orbitctl.py renew --cert /root/fullchain.pem --key /root/privkey.pem --apply`。会重启本套 TLS 入口，现有下发连接需要重连。
+- 双端口安装在面板「全局设置 → TLS 证书」换证。旧版静态部署才使用 `python3 -IB /opt/et-orbit/current/orbitctl.py renew --cert /root/fullchain.pem --key /root/privkey.pem --apply`。此命令会重启本套 TLS 入口，现有下发连接需要重连。
 - 首次启动检查失败会尝试停止本套新服务并保留专用目录。排查后，若配置、用户和单元都已创建，用 `python3 -IB /opt/et-orbit/current/orbitctl.py recover --apply` 恢复。首次引导尚未完成时会重新检查报到密码是否生效，恢复失败会尝试停掉本套服务。未完成的文件准备不应直接覆盖。完整停用用 `systemctl disable --now et-orbit.target`。不要删除原 EasyTier 目录。
 

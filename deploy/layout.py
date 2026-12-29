@@ -99,19 +99,25 @@ class Plan:
     def __init__(self, conf):
         require(type(conf) is dict and conf.get("role") in ("hub", "relay"), "expected_hub_or_relay")
         self.hub = conf["role"] == "hub"
+        self.quick = conf.get("quick_setup", False)
+        require(type(self.quick) is bool, "invalid_quick_setup")
         self.conf = conf
         common = {"role", "relays", "local_relay"}
         if self.hub:
-            fields(conf, common | {"device_url", "device_listen", "admin_listen", "ports",
+            fields(conf, common | {"device_url", "device_listen", "admin_listen", "ports", "quick_setup",
                                    "room_capacity", "subnet_pool", "relay_transport"},
-                   ["relays", "device_url", "device_listen", "subnet_pool"])
+                   ["relays", "device_listen", "subnet_pool", "admin_listen" if self.quick else "device_url"])
         else:
             fields(conf, common | {"backbone"}, common | {"backbone"})
             backbone(conf["backbone"])
         self.relay_transport = conf.get("relay_transport", "dual")
         require(self.relay_transport in ("dual", "tcp"), "invalid_relay_transport")
         self.relays = conf["relays"]
-        require(type(self.relays) is list and 1 <= len(self.relays) <= 8, "expected_1_to_8_relays")
+        if self.quick:
+            require(self.relays == [] and "local_relay" not in conf and "device_url" not in conf,
+                    "quick_setup_uses_panel_settings")
+        else:
+            require(type(self.relays) is list and 1 <= len(self.relays) <= 8, "expected_1_to_8_relays")
         ids, endpoints = set(), set()
         self.local = None
         for r in self.relays:
@@ -129,7 +135,7 @@ class Plan:
         require(self.local or (self.hub and "local_relay" not in conf), "missing_local_relay")
         self.sockets = []
         if self.hub:
-            self.host = device_host(conf["device_url"])
+            self.host = "127.0.0.1" if self.quick else device_host(conf["device_url"])
             self.capacity = conf.get("room_capacity", 32)
             require(type(self.capacity) is int and 1 <= self.capacity <= 256, "invalid_room_capacity")
             subnet(conf["subnet_pool"])
@@ -196,12 +202,16 @@ class Plan:
             **envs["web"], "ROOMS_ADMIN_PASSWORD":credentials["admin"], "ROOMS_LAB":"false",
             "ROOMS_TRUST_PROXY_IP":"true", "ROOMS_ADDR":local("admin"), "ROOMS_DEVICE_ADDR":local("device"),
             "ROOMS_HOOK_ADDR":local("hook"), "ROOMS_WEB_URL":"http://"+local("web"),
-            "ROOMS_CONFIG_SERVER":"wss://"+self.conf["device_url"][8:],
             "ROOMS_DIR":DATA+"/rooms", "ROOMS_CORE":APP+"/easytier-core", "ROOMS_CLI":APP+"/easytier-cli",
-            "ROOMS_PEERS":",".join(self.peers()), "ROOMS_RELAY_TRANSPORT":self.relay_transport,
+            "ROOMS_RELAY_TRANSPORT":self.relay_transport,
             "ROOMS_NETWORK_POOL":",".join(mesh["networks"]),
             "ROOMS_INITIAL_POOL":self.conf["subnet_pool"],
         }
+        if self.quick:
+            rooms["ROOMS_QUICK"] = "true"
+        else:
+            rooms["ROOMS_CONFIG_SERVER"] = "wss://"+self.conf["device_url"][8:]
+            rooms["ROOMS_PEERS"] = ",".join(self.peers())
         if self.local:
             rooms["ROOMS_LOCAL_RELAY"] = self.local["endpoint"]
             rooms["ROOMS_LOCAL_RELAY_PORT"] = endpoint(self.local["listen"])[1]
@@ -211,4 +221,6 @@ class Plan:
             "ORBIT_ADMIN_LISTEN":self.conf.get("admin_listen",""), "ORBIT_ADMIN_TARGET":local("admin"),
             "ORBIT_WS_SOCKET":RUN+"/ws.sock",
         }
+        if self.quick:
+            envs["edge"]["ORBIT_TLS_OVERRIDE"] = DATA+"/rooms/gateway.pem"
         return envs

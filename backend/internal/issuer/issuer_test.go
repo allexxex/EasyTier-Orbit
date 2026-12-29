@@ -46,6 +46,16 @@ func TestValidation(t *testing.T) {
 		t.Error("invalid room peer accepted")
 	}
 }
+func TestPerRoomOnlyRejectsEmptySnapshotAndGlobalFallback(t *testing.T) {
+	m := &Manager{opts: Options{PerRoomOnly: true}}
+	if err := m.Ensure(t.Context(), Network{ID: "r", Name: "room", Secret: "fixture"}); !errors.Is(err, errInvalid) {
+		t.Fatal("empty room reached the authority")
+	}
+	if _, err := New(Options{Dir: t.TempDir(), PerRoomOnly: true, Peers: []string{"tcp://127.0.0.1:21010"}}); !errors.Is(err, errInvalid) {
+		t.Fatal("implicit peer configured in per-room mode")
+	}
+}
+
 func TestEnvironment(t *testing.T) {
 	t.Setenv("ET_NETWORK_SECRET", "must-not-leak")
 	t.Setenv("SENSITIVE_BACKEND_TOKEN", "must-not-leak")

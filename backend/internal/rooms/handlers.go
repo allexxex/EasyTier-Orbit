@@ -41,12 +41,16 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request) error {
 			return &problem{403, "invalid_registration_password"}
 		}
 	}
+	config, err := s.registrationConfig(r)
+	if err != nil {
+		return err
+	}
 	access, web := token(32), token(15)
 	d := device{Device: Device{ID: uuid.NewString(), Hostname: input.Hostname, Platform: input.Platform, Created: time.Now().UTC()}, AccessHash: digest(access), WebHash: digest(web), Revision: 1}
 	if err := s.insertDevice(d, checked); err != nil {
 		return err
 	}
-	return write(w, 201, object{"device_id": d.ID, "token": access, "config_server": strings.TrimRight(s.opt.ConfigServer, "/") + "/" + web})
+	return write(w, 201, object{"device_id": d.ID, "token": access, "config_server": strings.TrimRight(config, "/") + "/" + web})
 }
 
 func (s *Service) insertDevice(d device, checked string) error {
@@ -148,7 +152,7 @@ func (s *Service) join(w http.ResponseWriter, req *http.Request) error {
 	}
 	hash := []byte(found.PasswordHash)
 	if len(hash) == 0 {
-		hash = s.pwd
+		hash = []byte(s.adminHash())
 	}
 	// Do the same password work on missing, private and code-only rooms.
 	// The fallback hash is only a timing pad and must never authorize a join.

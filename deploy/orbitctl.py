@@ -33,7 +33,7 @@ BASE = {"PATH": PATH, "LANG":"C.UTF-8", "NO_PROXY":"*"}
 ROLES = ["host", "web", "rooms", "relay", "edge"]
 NAMES = [f"et-orbit-{key}.service" for key in ROLES] + [TARGET]
 VERSION = (SRC / "VERSION").read_text().strip()
-SUPPORTED_VERSION = r"(?:0\.5\.[0-9]+|0\.(?:6\.0|10\.[01])(?:-dev(?:\.[23])?)?)"
+SUPPORTED_VERSION = r"(?:0\.5\.[0-9]+|0\.(?:6\.0|10\.[01]|11\.0)(?:-dev(?:\.[23])?)?)"
 UPSTREAM = ["easytier.service", "easytier-web.service"]
 
 
@@ -72,7 +72,7 @@ def inputs(source, plan, upstream):
     items = {}
     for line in manifest:
         h, sep, name = line.partition("  ")
-        require(sep and name in FILES | {"hub.example.json","README.md","hub.py","promote.py","upstream.py","migrate.py"} and name not in items,
+        require(sep and name in FILES | {"hub.example.json","README.md","hub.py","promote.py","upstream.py","migrate.py","quick.py"} and name not in items,
                 "manifest_unexpected_entry")
         require(digest(source/name) == h, "package_digest")
         items[name] = source/name
@@ -208,6 +208,9 @@ def unit_files(plan, mesh):
         if role in ("rooms","relay"):
             path = str(DATA/role)
             unit += ["WorkingDirectory="+path, "Environment=HOME="+path, "ReadWritePaths="+path]
+        if role=="rooms" and plan.quick:
+            unit += ["LoadCredential=mesh.json:"+str(ETC/"mesh.json"),
+                     "LoadCredential=bootstrap.crt:"+str(ETC/"cert.pem")]
         if role == "edge":
             unit += ["LoadCredential=cert.pem:"+str(ETC/"cert.pem"), "LoadCredential=key.pem:"+str(ETC/"key.pem"),
                      "Environment=ORBIT_TLS_CERT=%d/cert.pem ORBIT_TLS_KEY=%d/key.pem"]
@@ -261,7 +264,10 @@ def finalize_bootstrap():
     lines=path.read_text().splitlines(keepends=True)
     if any(line.startswith("ROOMS_INITIAL_REGISTRATION_PASSWORD=") for line in lines):
         tmp=ETC/(".bootstrap-"+secrets.token_hex(8))
-        write(tmp,"".join(line for line in lines if not line.startswith("ROOMS_INITIAL_REGISTRATION_PASSWORD="))+
+        remove = ("ROOMS_INITIAL_REGISTRATION_PASSWORD=",)
+        if any(line.strip()=="ROOMS_QUICK=true" for line in lines):
+            remove += ("ROOMS_ADMIN_PASSWORD=",)
+        write(tmp,"".join(line for line in lines if not line.startswith(remove))+
               "ROOMS_REQUIRE_INITIALIZED=true\n")
         os.replace(tmp,path)
 
@@ -323,7 +329,19 @@ def probe(plan):
     require(isinstance(status_call(plan.ports["web"],"/api/internal/sessions",{"X-Internal-Auth":token}),list),
             "web_internal_api")
     require(stat.S_ISSOCK(Path(RUN+"/ws.sock").lstat().st_mode),"websocket_not_ready")
-    ctx=ssl.create_default_context(cafile=str(ETC/"cert.pem"))
+    # A quick installation may later serve a public certificate for a
+    # hostname unknown to the installer. Pin the exact local leaf in that case.
+    cert = ETC/"cert.pem"
+    if plan.quick and os.path.lexists(DATA/"rooms"/"gateway.pem"):
+        cert = DATA/"rooms"/"gateway.pem"
+        require(plain(cert) and cert.stat().st_size <= 128*1024, "invalid_gateway_certificate")
+    if plan.quick:
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        leaf=cert.read_text(encoding="ascii").split("-----END CERTIFICATE-----",1)[0]
+        ctx.load_verify_locations(cadata=leaf+"-----END CERTIFICATE-----\n")
+        ctx.check_hostname=False
+    else:
+        ctx=ssl.create_default_context(cafile=str(cert))
     ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     for role in ("device","admin"):
         bind=plan.conf.get(role+"_listen")
@@ -549,6 +567,7 @@ def change(plan, command, selected=None):
 
 def rotate(plan, cert, key):
     require(plan.hub, "hub_required")
+    require(not plan.quick, "renew_in_orbit_web_panel")
     check_tls(plan,cert,key,LINK/"orbit-edge")
     old_pair=[(ETC/name).read_bytes() for name in ("cert.pem","key.pem")]
     def apply(pair):
@@ -586,7 +605,7 @@ def main():
         for name,addr,port,proto in plan.sockets:
             print("Listen",name,addr+":"+str(port),proto)
         if plan.hub:
-            print("Device",plan.conf["device_url"],"WSS same public port")
+            print("Device",plan.conf.get("device_url",plan.conf["device_listen"]),"WSS same public port")
             print("Admin",plan.conf.get("admin_listen","SSH to 127.0.0.1:"+str(plan.ports["admin"])))
         print("Units"," ".join(unit_names(plan)))
         print("[Orbit] PASS plan")

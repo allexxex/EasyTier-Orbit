@@ -42,6 +42,7 @@ const pw = ref(''),
   visible = ref(false),
   kind = ref<Kind | ''>('')
 const rooms = computed(() => ui.rooms.filter((r) => !kind.value || r.type === kind.value))
+const needsRelay = computed(() => ui.settings?.quick_setup && !ui.settings.peers.length)
 let interval: number
 async function submit() {
   await login(pw.value)
@@ -199,7 +200,11 @@ onBeforeUnmount(() => {
                 <List />
               </button>
             </div>
-            <button class="btn primary" @click="open('edit')">
+            <button v-if="needsRelay" class="btn primary" @click="navigate('settings')">
+              <Network />
+              添加中继
+            </button>
+            <button v-else class="btn primary" @click="open('edit')">
               <Plus />
               创建房间
             </button>
@@ -207,7 +212,13 @@ onBeforeUnmount(() => {
           <div class="grid" :class="{ list: ui.list }">
             <RoomCard v-for="r of rooms" :key="r.id" :r="r" />
           </div>
-          <div class="empty panel" v-if="!rooms.length">
+          <div class="empty panel" v-if="!rooms.length && needsRelay">
+            <Network class="accent" />
+            <h2>管理端已就绪</h2>
+            <p>前往全局设置添加中继节点，部署后即可创建房间。</p>
+            <button class="btn" @click="navigate('settings')">配置中继 <ArrowRight /></button>
+          </div>
+          <div class="empty panel" v-else-if="!rooms.length">
             <Layers />
             {{ kind ? '还没有此类房间' : '创建第一个房间，开始分配设备' }}
             <button class="btn" @click="kind ? (kind = '') : open('edit')">

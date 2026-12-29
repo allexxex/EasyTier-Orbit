@@ -43,11 +43,13 @@ func (m *RelayTransport) UnmarshalJSON(raw []byte) error {
 // Only explicit overrides are saved. An unset peer list follows ROOMS_PEERS
 // for future rooms. Each room owns an immutable copy of the effective list.
 type roomDefaults struct {
+	DeviceURL        string `json:",omitempty"`
 	Pool             string
 	Peers            []string
 	Maintenance      []string       `json:",omitempty"`
 	RelayTransport   RelayTransport `json:",omitempty"`
 	RegistrationHash string         `json:",omitempty"`
+	AdminHash        string         `json:",omitempty"`
 }
 
 func (st state) registrationHash() string {
@@ -88,6 +90,9 @@ func peerAddress(u *url.URL) string {
 
 func (s *Service) newRoomPeers(st state) ([]string, error) {
 	peers := s.defaultPeers(st)
+	if len(peers) == 0 && s.opt.Quick {
+		return nil, &problem{409, "relay_not_configured"}
+	}
 	dual := s.relayTransport(st) == "dual"
 	held := st.Settings[defaultsKey].Maintenance
 	hasTCP := make(map[string]bool)
@@ -115,6 +120,19 @@ func (s *Service) newRoomPeers(st state) ([]string, error) {
 		}
 	}
 	return selected, nil
+}
+
+func (s *Service) validateDefaults(st state) error {
+	if device := st.Settings[defaultsKey].DeviceURL; device != "" {
+		if !s.opt.Quick || !validDeviceOrigin(device) {
+			return bad("invalid_device_url")
+		}
+	}
+	if s.opt.Quick && len(s.defaultPeers(st)) == 0 {
+		return nil
+	}
+	_, err := s.newRoomPeers(st)
+	return err
 }
 
 func parsePool(raw string) (netip.Prefix, error) {
@@ -171,7 +189,7 @@ func (s *Service) initDefaults() error {
 	if err := check(s.defaultPeers(s.st)); err != nil {
 		return err
 	}
-	if _, err := s.newRoomPeers(s.st); err != nil {
+	if err := s.validateDefaults(s.st); err != nil {
 		return err
 	}
 	next := s.st.clone()
@@ -180,10 +198,22 @@ func (s *Service) initDefaults() error {
 	// start must never override settings changed (or explicitly cleared) by an admin.
 	initial, pool := s.opt.InitialRegistrationPassword, s.opt.InitialPool
 	s.opt.InitialRegistrationPassword, s.opt.InitialPool = "", ""
+	admin := s.opt.AdminPassword
+	s.opt.AdminPassword = ""
 	if _, initialized := next.Settings[defaultsKey]; s.opt.RequireInitialized && !initialized {
 		return errors.New("missing initialized room settings, restore the server data")
 	}
-	if _, configured := next.Settings[defaultsKey]; !configured && (pool != "" || initial != "") {
+	if cfg, configured := next.Settings[defaultsKey]; configured && s.opt.Quick {
+		// If setup was interrupted between committing the database and cleaning
+		// the bootstrap environment, the stored password still takes priority.
+		hash := []byte(cfg.AdminHash)
+		cost, err := bcrypt.Cost(hash)
+		if err != nil || cost != bcrypt.DefaultCost || len(hash) != 60 {
+			return errors.New("missing or invalid administrator credential, restore the server data")
+		}
+	} else if configured && cfg.AdminHash != "" {
+		return errors.New("standalone administrator credentials require quick mode")
+	} else if !configured && (s.opt.Quick || pool != "" || initial != "") {
 		if len(next.Rooms)+len(next.Devices)+len(next.Retired)+len(next.Revokes) != 0 {
 			return errors.New("initial settings require an empty store")
 		}
@@ -193,6 +223,13 @@ func (s *Service) initDefaults() error {
 			}
 		}
 		cfg := roomDefaults{Pool: pool}
+		if s.opt.Quick {
+			hash, err := bcrypt.GenerateFromPassword([]byte(admin), bcrypt.DefaultCost)
+			if err != nil {
+				return err
+			}
+			cfg.AdminHash = string(hash)
+		}
 		if initial != "" {
 			if len(initial) < 6 || len(initial) > 72 || strings.TrimSpace(initial) == "" {
 				return errors.New("invalid initial registration password")
@@ -208,6 +245,9 @@ func (s *Service) initDefaults() error {
 	}
 	for id, r := range next.Rooms {
 		if len(r.PeerURLs) == 0 {
+			if s.opt.Quick {
+				return errors.New("room missing saved relay addresses")
+			}
 			r.PeerURLs = s.opt.Peers
 			next.Rooms[id] = r
 			changed = true
@@ -238,9 +278,9 @@ func validHost(host string, lab bool) bool {
 	return true
 }
 
-func parsePeers(raw json.RawMessage, lab bool) ([]string, error) {
+func parsePeers(raw json.RawMessage, lab, allowEmpty bool) ([]string, error) {
 	var peers []string
-	if json.Unmarshal(raw, &peers) != nil || len(peers) < 1 || len(peers) > 16 {
+	if json.Unmarshal(raw, &peers) != nil || peers == nil || !allowEmpty && len(peers) == 0 || len(peers) > 16 {
 		return nil, bad("invalid_peers")
 	}
 	seen := map[string]bool{}
@@ -266,7 +306,7 @@ func parsePeers(raw json.RawMessage, lab bool) ([]string, error) {
 // through the admin API, error responses, or audit log.
 func endpoint(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host
@@ -274,6 +314,9 @@ func endpoint(raw string) string {
 
 func (s *Service) visiblePeers(st state) []string {
 	peers := slices.Clone(s.defaultPeers(st))
+	if len(peers) == 0 {
+		return []string{}
+	}
 	for i, raw := range peers {
 		// Match parsePeers' spelling when a form sends back the entire list.
 		// Otherwise case or port normalization can strip hidden URL parameters.
@@ -289,6 +332,7 @@ func (s *Service) visiblePeers(st state) []string {
 func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 	if req.Method == http.MethodPatch {
 		var patch struct {
+			DeviceURL            json.RawMessage `json:"device_url"`
 			Pool                 json.RawMessage `json:"subnet_pool"`
 			Peers                json.RawMessage `json:"peers"`
 			Maintenance          json.RawMessage `json:"relay_maintenance"`
@@ -299,8 +343,15 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 		if err := parse(w, req, &patch, true); err != nil {
 			return err
 		}
-		if patch.Pool == nil && patch.Peers == nil && patch.RelayTransport == nil && patch.RegistrationPassword == nil && patch.Maintenance == nil {
+		if patch.DeviceURL == nil && patch.Pool == nil && patch.Peers == nil && patch.RelayTransport == nil && patch.RegistrationPassword == nil && patch.Maintenance == nil {
 			return bad("invalid_json")
+		}
+		var deviceURL *string
+		if patch.DeviceURL != nil {
+			if !s.opt.Quick || json.Unmarshal(patch.DeviceURL, &deviceURL) != nil || deviceURL == nil ||
+				*deviceURL != "" && !validDeviceOrigin(*deviceURL) {
+				return bad("invalid_device_url")
+			}
 		}
 		var expected string
 		if patch.MaintenanceRevision != nil && (patch.Maintenance == nil ||
@@ -333,6 +384,9 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 				return nil, &problem{http.StatusConflict, "relay_maintenance_conflict"}
 			}
 			d := st.Settings[defaultsKey]
+			if deviceURL != nil {
+				d.DeviceURL = strings.ToLower(*deviceURL)
+			}
 			if patch.RelayTransport != nil {
 				if err := json.Unmarshal(patch.RelayTransport, &d.RelayTransport); err != nil {
 					return nil, err
@@ -353,7 +407,7 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 				d.Pool = p.String()
 			}
 			if patch.Peers != nil {
-				peers, err := parsePeers(patch.Peers, s.opt.Lab)
+				peers, err := parsePeers(patch.Peers, s.opt.Lab, s.opt.Quick)
 				if err != nil {
 					return nil, err
 				}
@@ -380,7 +434,7 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 			}
 			// Check the final pair inside the same transaction, even if the patch
 			// supplied just one of the two fields.
-			if _, err := s.newRoomPeers(st); err != nil {
+			if err := s.validateDefaults(st); err != nil {
 				return nil, err
 			}
 			return []event{{"admin", "settings.update", "global"}}, nil
@@ -394,11 +448,17 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 	status := s.relayStatus(set, time.Now())
 	s.mu.RUnlock()
 	maintenance, _ := set.maintenance(nil, st.Settings[defaultsKey].Maintenance)
+	deviceURL := st.Settings[defaultsKey].DeviceURL
+	config := endpoint(s.opt.ConfigServer)
+	if s.opt.Quick && deviceURL != "" {
+		config = websocketOrigin(deviceURL)
+	}
 	return write(w, 200, object{
 		"peers": s.visiblePeers(st), "subnet_pool": st.subnetPool(), "relay_transport": s.relayTransport(st),
 		"relay_maintenance": maintenance, "relay_status": status,
 		"relay_maintenance_revision": s.maintenanceRevision(st),
-		"lab":                        s.opt.Lab, "config_server": endpoint(s.opt.ConfigServer),
+		"lab":                        s.opt.Lab, "config_server": config,
+		"quick_setup": s.opt.Quick, "device_url": deviceURL,
 		"registration_password_required": st.registrationHash() != "",
 		"ttl_seconds":                    int64(s.opt.TTL.Seconds()),
 	})

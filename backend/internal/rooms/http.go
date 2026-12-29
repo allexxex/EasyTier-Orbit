@@ -103,28 +103,43 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) error {
 	if err := parse(w, r, &input, true); err != nil {
 		return err
 	}
-	if len(input.Password) > 72 || bcrypt.CompareHashAndPassword(s.pwd, []byte(input.Password)) != nil {
+	checked := s.adminHash()
+	if len(input.Password) > 72 || bcrypt.CompareHashAndPassword([]byte(checked), []byte(input.Password)) != nil {
 		return unauthorized
 	}
 	secret := token(32)
 	until := time.Now().Add(8 * time.Hour)
+	if !s.commitLogin(checked, digest(secret), until) {
+		return unauthorized
+	}
+	return write(w, 200, map[string]any{"token": secret, "expires_at": until.UTC()})
+}
+
+func (s *Service) commitLogin(checked, session string, until time.Time) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.opt.Quick && s.st.Settings[defaultsKey].AdminHash != checked {
+		return false
+	}
 	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	for k, v := range s.sessions {
 		if v.Before(time.Now()) {
 			delete(s.sessions, k)
 		}
 	}
-	s.sessions[digest(secret)] = until
-	s.authMu.Unlock()
-	return write(w, 200, map[string]any{"token": secret, "expires_at": until.UTC()})
+	s.sessions[session] = until
+	return true
+}
+
+func (s *Service) sessionActive(session string) bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	return time.Now().Before(s.sessions[session])
 }
 func (s *Service) admin(h handler) http.HandlerFunc {
 	return respond(func(w http.ResponseWriter, r *http.Request) error {
-		k := digest(bearer(r))
-		s.authMu.Lock()
-		expires := s.sessions[k]
-		s.authMu.Unlock()
-		if !time.Now().Before(expires) {
+		if !s.sessionActive(digest(bearer(r))) {
 			return unauthorized
 		}
 		return h(w, r)
@@ -162,6 +177,9 @@ func (s *Service) apiMux(service string) *http.ServeMux {
 // DeviceAPI exposes only the routes used by a managed device.
 func (s *Service) DeviceAPI() http.Handler {
 	mux := s.apiMux("device")
+	if s.opt.Quick {
+		mux.HandleFunc("POST /api/relay/claim", respond(s.redeemRelay))
+	}
 	mux.HandleFunc("GET /invite", respond(invite))
 	mux.HandleFunc("POST /api/register", respond(s.register))
 	mux.HandleFunc("GET /api/my-rooms", respond(s.myRooms))
@@ -173,6 +191,12 @@ func (s *Service) DeviceAPI() http.Handler {
 // AdminAPI is mounted alongside the management UI on a separate listener.
 func (s *Service) AdminAPI() http.Handler {
 	mux := s.apiMux("admin")
+	if s.opt.Quick {
+		mux.HandleFunc("POST /api/admin/password", s.admin(s.changeAdminPassword))
+		mux.HandleFunc("POST /api/admin/relay-profile", s.admin(s.exportRelay))
+		mux.HandleFunc("POST /api/admin/relay-code", s.admin(s.issueRelayCode))
+		s.certificateAPI(mux)
+	}
 	mux.HandleFunc("POST /api/admin/login", respond(s.login))
 	mux.HandleFunc("POST /api/admin/logout", s.admin(func(w http.ResponseWriter, r *http.Request) error {
 		s.authMu.Lock()

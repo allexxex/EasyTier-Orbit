@@ -26,6 +26,9 @@ import (
 type Options struct {
 	Core, CLI, Dir string
 	Peers          []string
+	// The standalone hub can start before an administrator adds its first
+	// relay. In this mode each room must provide its own validated snapshot.
+	PerRoomOnly bool
 	// Map only the co-located relay's advertised address to its local socket.
 	// Device snapshots must continue to contain the advertised NAT address.
 	LocalRelay string
@@ -108,7 +111,7 @@ func New(o Options) (*Manager, error) {
 	} else if o.LocalPort != 0 {
 		return nil, errInvalid
 	}
-	if o.Dir == "" || !validPeers(o.Peers) {
+	if o.Dir == "" || (o.PerRoomOnly && (len(o.Peers) != 0 || o.LocalRelay != "")) || (!o.PerRoomOnly && !validPeers(o.Peers)) {
 		return nil, errInvalid
 	}
 	o.Peers = slices.Clone(o.Peers)
@@ -175,6 +178,9 @@ func (m *Manager) with(ctx context.Context, n Network, relay bool, fn func(conte
 		return errInvalid
 	}
 	if len(n.Peers) == 0 {
+		if m.opts.PerRoomOnly {
+			return errInvalid
+		}
 		n.Peers = m.opts.Peers
 	} else if !validPeers(n.Peers) {
 		return errInvalid

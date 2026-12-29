@@ -178,8 +178,10 @@ def certificates(p,a):
 
 def summary(p):
     if p.hub:
-        print("管理入口仅监听 127.0.0.1:"+str(p.ports["admin"])+"，通过 Xshell 本地转发访问。")
-        if p.host==LOOP:
+        print("管理入口回环地址 127.0.0.1:"+str(p.ports["admin"])+"，可通过 Xshell 本地转发访问。")
+        if p.quick:
+            print("Web HTTPS",p.conf["admin_listen"],"设备 HTTPS / WSS",p.conf["device_listen"])
+        elif p.host==LOOP:
             print("本机模式不接收外部设备。若准备转公网，请先不要创建房间或报到。")
         else:
             print("设备 HTTPS / WSS",p.conf["device_url"],"→",p.conf["device_listen"])
@@ -192,7 +194,9 @@ def summary(p):
 
 
 def ready(p):
-    if p.hub:
+    if p.quick:
+        print("请使用 install-orbit.sh --status 查看管理端信息。")
+    elif p.hub:
         print("通过 Xshell 转发本机 127.0.0.1:17980 到服务器 127.0.0.1:"+str(p.ports["admin"]))
         print("然后在浏览器或 Orbit 管理地址中打开 http://127.0.0.1:17980")
         print("首次密码保存在 /etc/et-orbit/first-login.json，仅限本人在服务器终端查看。")

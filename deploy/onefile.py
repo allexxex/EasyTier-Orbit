@@ -50,8 +50,8 @@ def launch():
             sys.exit("[Orbit] STOP package_corrupt")
         sys.path.insert(0,work)
         sys.stdin = os.fdopen(3, "r", encoding="utf-8")
-        import hub
-        hub.run(sys.argv[2:])
+        import @ENTRY@ as installer
+        installer.run(sys.argv[2:])
 
 if __name__ == "__main__":
     try:
@@ -61,8 +61,10 @@ if __name__ == "__main__":
 '''
 
 
-def make_installer(archive, prefix, files):
-    code = (BOOT.replace("@DIGEST@", repr(hashlib.sha256(archive).hexdigest()))
+def make_installer(archive, prefix, files, entry="hub"):
+    if entry not in {"hub","quick","standalone"} or entry+".py" not in files:
+        raise ValueError("unknown_installer")
+    code = (BOOT.replace("@ENTRY@",entry).replace("@DIGEST@", repr(hashlib.sha256(archive).hexdigest()))
             .replace("@FILES@", repr(files)).replace("@PREFIX@", repr(prefix)))
     module = {"__name__":"installer_build_check"}
     exec(compile(code, "orbit-bootstrap", "exec"),module)

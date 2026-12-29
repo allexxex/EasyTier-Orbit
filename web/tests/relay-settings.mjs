@@ -10,6 +10,9 @@ const read = (name) => readFileSync(new URL('../src/' + name, import.meta.url), 
 const modules = {
   vue: { ...Vue, withDirectives: (node) => node }, // No DOM input bindings in this renderer.
   '@lucide/vue': new Proxy({}, { get: () => 'svg' }),
+  './CertificatePanel.vue': { default: 'certificate' },
+  './AdminPassword.vue': { default: 'admin-password' },
+  './RelayInstaller.vue': { default: 'installer' },
 }
 function compile(source) {
   const { outputText } = ts.transpileModule(source, {

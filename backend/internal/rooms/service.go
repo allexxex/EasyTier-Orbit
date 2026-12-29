@@ -41,25 +41,28 @@ type Options struct {
 	RelayTransport                            RelayTransport
 	NetworkPool                               []string
 	Lab                                       bool
+	Quick                                     bool
 	TrustProxyIP                              bool
 	TTL                                       time.Duration
 }
 type Service struct {
-	opt      Options
-	pwd      []byte
-	db       *sql.DB
-	signer   Signer
-	web      Monitor
-	mu       sync.RWMutex
-	st       state
-	live     map[string]map[string]etweb.Instance
-	lastPoll time.Time
-	status   map[string]string
-	active   map[string]bool
-	wake     chan struct{}
-	authMu   sync.Mutex
-	sessions map[string]time.Time
-	limits   map[string]window
+	opt                Options
+	legacyPasswordHash string
+	db                 *sql.DB
+	signer             Signer
+	web                Monitor
+	mu                 sync.RWMutex
+	st                 state
+	live               map[string]map[string]etweb.Instance
+	lastPoll           time.Time
+	status             map[string]string
+	active             map[string]bool
+	wake               chan struct{}
+	authMu             sync.Mutex
+	sessions           map[string]time.Time
+	limits             map[string]window
+	mesh               relayMesh
+	tickets            map[string]relayTicket // Guarded by mu, never stored on disk.
 }
 type problem struct {
 	code int
@@ -100,8 +103,16 @@ func New(o Options, signer Signer, web Monitor) (*Service, error) {
 	if !o.RelayTransport.Valid() {
 		return nil, bad("invalid_relay_transport")
 	}
-	if len(o.AdminPassword) < 12 || len(o.AdminPassword) > 72 || len(o.HookKey) < 32 || o.AdminPassword == o.HookKey || len(o.Peers) == 0 || o.Dir == "" || o.ConfigServer == "" || signer == nil || web == nil {
+	fromStore := o.Quick && o.RequireInitialized && o.AdminPassword == ""
+	if !fromStore && len(o.AdminPassword) < 12 || len(o.AdminPassword) > 72 || len(o.HookKey) < 32 || o.AdminPassword == o.HookKey || o.Dir == "" || signer == nil || web == nil {
 		return nil, errors.New("invalid settings or missing secrets")
+	}
+	if o.Quick {
+		if o.Lab || !o.TrustProxyIP || len(o.Peers) != 0 || o.ConfigServer != "" {
+			return nil, errors.New("invalid standalone hub settings")
+		}
+	} else if len(o.Peers) == 0 || o.ConfigServer == "" {
+		return nil, errors.New("missing relay or configuration server")
 	}
 	if o.TTL == 0 {
 		o.TTL = 24 * time.Hour
@@ -117,17 +128,32 @@ func New(o Options, signer Signer, web Monitor) (*Service, error) {
 		}
 		seen[name] = true
 	}
-	pwd, err := bcrypt.GenerateFromPassword([]byte(o.AdminPassword), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, err
+	var mesh relayMesh
+	if o.Quick {
+		var err error
+		mesh, err = loadMesh(o.NetworkPool)
+		if err != nil {
+			return nil, err
+		}
 	}
-	o.AdminPassword = ""
+	var pwd []byte
+	if !o.Quick {
+		var err error
+		pwd, err = bcrypt.GenerateFromPassword([]byte(o.AdminPassword), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, err
+		}
+		o.AdminPassword = ""
+	}
 	o.Peers = slices.Clone(o.Peers)
 	db, st, err := openStore(o.Dir)
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{opt: o, pwd: pwd, db: db, st: st, signer: signer, web: web, wake: make(chan struct{}, 1), sessions: map[string]time.Time{}, limits: map[string]window{}, status: map[string]string{}, active: map[string]bool{}}
+	s := &Service{opt: o, legacyPasswordHash: string(pwd), db: db, st: st, signer: signer, web: web, wake: make(chan struct{}, 1), sessions: map[string]time.Time{}, limits: map[string]window{}, status: map[string]string{}, active: map[string]bool{}}
+	if o.Quick {
+		s.mesh, s.tickets = mesh, make(map[string]relayTicket)
+	}
 	if err = s.initDefaults(); err != nil {
 		db.Close()
 		return nil, err
@@ -154,8 +180,13 @@ func (s *Service) update(fn func(state) ([]event, error)) error {
 	if len(events) == 0 && reflect.DeepEqual(s.st, next) {
 		return nil
 	}
+	invalidate := s.opt.Quick && (!slices.Equal(s.defaultPeers(next), s.defaultPeers(s.st)) ||
+		next.Settings[defaultsKey].DeviceURL != s.st.Settings[defaultsKey].DeviceURL)
 	if err = s.persist(next, events); err != nil {
 		return err
+	}
+	if invalidate {
+		clear(s.tickets)
 	}
 	if len(events) > 0 {
 		s.signal()

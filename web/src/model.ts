@@ -73,6 +73,8 @@ export type RelayObservation = {
   maintenance: boolean
 }
 export type Settings = {
+  quick_setup?: boolean
+  device_url?: string
   registration_password_required: boolean
   relay_transport?: 'dual' | 'tcp'
   relay_maintenance?: string[]
@@ -85,6 +87,38 @@ export type Settings = {
   ttl_seconds: number
 }
 export type Relay = { pool_enabled: boolean; available: number; networks: string[] }
+
+// Both invitations and configuration delivery must go to the device listener.
+export function deviceOrigin(raw: string): string {
+  raw = raw.trim()
+  if (!/^https:\/\/[^/?#\\@\s%]+\/?$/i.test(raw) || /:\/?$/.test(raw)) return ''
+  try {
+    const url = new URL(raw)
+    if (url.port === '0' || url.origin.length > 1024 || url.hostname.endsWith('.') ||
+        url.origin === location.origin.replace(/\.(?=:\d+$|$)/, '')) return ''
+    return url.origin
+  } catch { return '' }
+}
+
+// Fold exactly adjacent TCP + UDP pairs for the simple editor. Never change the
+// order of individual URLs, even when several relays share the same public IP.
+export function relayDraft(peers: string[]) {
+  const rows = []
+  for (let i = 0; i < peers.length; ++i) {
+    const url = peers[i]
+    if (url.startsWith('tcp://') && peers[i + 1] === 'udp://' + url.slice(6)) {
+      rows.push(url.slice(6))
+      i++
+    } else rows.push(url)
+  }
+  return rows
+}
+export function relayURLs(rows: string[]) {
+  return rows.flatMap((row) => {
+    const address = row.trim()
+    return address.includes('://') ? [address] : ['tcp://' + address, 'udp://' + address]
+  })
+}
 export const memberStates: Record<string, string> = {
   running: '运行中',
   waiting: '等待下发',
@@ -142,12 +176,23 @@ export function validRegistrationPassword(value: string) {
 }
 export const errors: Record<string, string> = {
   unauthorized: '管理员密码不正确',
+  invalid_admin_password: '新密码应为 12 到 72 个 UTF-8 字节，不能全为空格或与当前密码相同。',
+  wrong_current_password: '当前管理员密码不正确，请重新输入。',
   forbidden: '无权执行此操作，请检查设备权限和房间状态',
   rate_limited: '操作过于频繁，请稍后再试',
   invalid_json: '请检查表单内容及数字格式',
   not_found: '目标已移除，请刷新重试',
   conflict: '当前状态不允许该操作，请检查房间和设备',
   invalid_peers: '请检查中继地址和端口。实验模式只接受回环地址。',
+  relay_not_configured: '请先在全局设置中添加中继节点。',
+  invalid_relay_endpoint: '中继地址已变化，请重新载入并选择节点。',
+  invalid_relay_port: '内部端口应为 1024 到 65535 之间的整数，请避开 21111。',
+  invalid_device_url: '请填写独立的 HTTPS 设备接入地址，仅含域名或 IP 和端口。',
+  relay_profile_requires_ipv4_tcp: '一键部署最多支持 8 台中继。请用实际 IPv4 地址和 TCP 端口替换示例地址。',
+  invalid_tls_pair: '证书与私钥不匹配，或 PEM 格式有误。',
+  untrusted_tls_chain: '证书链未通过校验，请检查证书有效期及完整证书链。',
+  invalid_tls_host: '请检查证书覆盖的域名或 IP，勿填写协议和端口。',
+  tls_update_failed: '证书更新失败，请检查管理服务后重新读取状态。',
   invalid_relay_maintenance: '节点列表已变化，请刷新后重新选择维护节点。',
   relay_maintenance_conflict: '其他管理员已修改中继设置。请刷新后重新选择，当前操作未保存。',
   relay_maintenance_exhausted: '至少保留一台可用于新房间的中继。',
