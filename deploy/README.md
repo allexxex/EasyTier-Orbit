@@ -1,11 +1,11 @@
-# EasyTier Orbit 0.10.0 · Linux 部署手册
+# EasyTier Orbit 0.10.1 · Linux 部署手册
 
-适用 Debian 13 amd64 和 systemd，配套 Orbit 0.10.0 客户端。安装文件包含管理网页、后端和设备网关。它从服务器的 `/opt/easytier` 只读校验并复制原版 EasyTier 2.6.4 组件，不读取旧控制台数据库或接管旧网络。
+适用 Debian 13 amd64 和 systemd，配套 Orbit 0.10.0 客户端。安装文件包含管理网页、后端和设备网关。首次部署请先读[全新安装与配置](INSTALL.zh-CN.md)，其中包含双机接线、证书、客户端报到和回退步骤。
 
 ## 一键安装
 
-1. 从可信来源取得同一批 `orbit-hub.run`、`SHA256SUMS` 和 `Copy-Hub-Command.cmd`。用 Xftp 以二进制方式上传 **仅一个文件** `orbit-hub.run` 到服务器 `/root/orbit-hub.run`。无需在服务器联网下载。
-2. 如果目标机已经同时运行原版中继和 Web 控制台，在 Windows 双击 `Copy-Hub-Command.cmd`。它核对本地摘要，再把带校验的命令复制到剪贴板。粘贴到该机器的 Xshell root 会话，执行后会先核实两项原服务的进程和文件路径。它不会读取 SSH 密码。没有两个原服务的独立主机按下一段的通用命令操作。
+1. 在 Windows 解压可信来源的 Xshell 工具包。用 Xftp 二进制模式上传 `orbit-hub.run` 到服务器 `/root/orbit-hub.run`。全新主机另上传官方 `easytier-linux-x86_64-v2.6.4.zip` 到 `/root/`。已有 `/opt/easytier` 时向导默认只读校验并复制该目录里的组件，版本不符可通过 `--upstream` 指定官方 ZIP。
+2. 双击 `Copy-Hub-Command.cmd`，将带校验的命令粘贴到已核对主机名的 Xshell root 会话。只在需要额外核对中继和原版 Web 均运行时追加 ` --server2`。工具不会读取 SSH 密码。
 3. 按提示选择工作方式。预检会临时解包到 `/opt`、校验组件并试绑定端口。看到计划后输入 `INSTALL` 才写入服务，直接回车取消。安装成功应有 `PASS ready` 和 `PASS original_services_unchanged`。再次运行默认查看状态，配置相同不会重装或重置密码。
 
 | 选择 | 适用情况 | 公网映射 |
@@ -13,6 +13,11 @@
 | 1 本机体验 | 只想先打开后台。设备入口和独立游戏中继均只监听服务器回环，首次确认后生成仅供本机测试的证书 | 无 |
 | 2 只安装管理端 | 已有独立的共享中继计划。填入一个或多个对外 IPv4 和端口，不启动同机游戏中继 | 设备 TCP → 18443 |
 | 3 管理端和中继 | 一台机器直接提供多房间服务。另启一个原版 EasyTier 进程，原私人中继保持运行 | 设备 TCP → 18443，游戏 TCP 和 UDP → 21010 |
+| 4 新建独立中继 | 用管理机生成的专属配置在另一台主机安装 | 游戏 TCP 和 UDP → 21010 |
+| 5 迁移原中继 | 仅限已明确启用安全模式且符合预检的双中继。输入 MIGRATE 会备份并重启原中继 | 沿用原游戏入口 |
+| 6 恢复原中继 | 输入 RESTORE 会撤销本工具的迁移并重启原中继 | 沿用原入口 |
+| 7 状态 | 查看服务、原中继和迁移标记，已安装时默认选中 | 无 |
+| 8 本机转公网 | 仅已安装且空白的本机实例支持 | 同单机选项 3 |
 
 公网模式需提前准备未占用的 NAT 映射、设备 HTTPS 地址、对应完整证书链和私钥。可以用域名，也可以用证书中包含对应 IP SAN 的地址。证书必须能通过系统信任链和主机名检查，设备也要信任该证书。脚本只询问服务器文件路径，请勿粘贴私钥内容。使用独立的新端口，尤其要检查同一个共享公网 IP 上的外部端口。脚本不配置服务商 NAT、DNS、SSH 或防火墙。
 
@@ -26,7 +31,7 @@
 
 ### 通用命令
 
-没有运行两项原服务的主机仍需先放好原版组件。单独上传 `.run` 后，把 `sha256sum /root/orbit-hub.run` 的结果与可信清单核对，再运行向导。命令行参数模式默认只预检，另加 `--apply` 才实际安装。`--server2` 会核对原服务，不依赖固定 IP、特定 SSH 端口或硬编码密码。
+把 `sha256sum /root/orbit-hub.run` 的结果与可信清单核对，再运行向导。命令行指定动作默认只预检，另加 `--apply` 才实际执行写操作。只有迁移和恢复会重启原中继，详见[适用限制](INSTALL.zh-CN.md#旧中继迁移)。
 
 ```bash
 bash /root/orbit-hub.run
@@ -37,6 +42,9 @@ bash /root/orbit-hub.run --device-url https://rooms.example.org:31443 \
 bash /root/orbit-hub.run --device-url https://rooms.example.org:31443 \
   --external-relay 192.0.2.11:32011 --cert /root/fullchain.pem --key /root/privkey.pem
 bash /root/orbit-hub.run --relay-profile /root/relay-relay1.json
+bash /root/orbit-hub.run --relay-status
+bash /root/orbit-hub.run --migrate-relay /root/relay-relay1.json
+bash /root/orbit-hub.run --restore-relay
 ```
 
 示例 IP 仅用于说明，请替换。`--external-relay` 可重复，外置机器的独立中继默认监听 21010 TCP 和 UDP。设备 HTTPS 和中继必须使用各自的地址。`--publish` 用于把本机实例转为公网，配合 `--device-url`、`--relay-endpoint`、`--cert`、`--key` 使用。
@@ -48,7 +56,7 @@ bash /root/orbit-hub.run --relay-profile /root/relay-relay1.json
 ## 先看影响
 
 - `plan` 仅读取本地配置。`check` 检查部署前提、校验文件、短暂试绑定配置的端口，检查证书与私钥，不创建账号、不写服务、不启动后台应用。只在目标机以 root 执行来自可信来源且外层校验已经核对的包。
-- 只有显式带 `--apply` 的写操作才会改变部署。首次安装创建系统用户和组 `et-orbit`、新目录、独立的 systemd 服务及开机启动目标，执行 daemon-reload。不会安装系统软件、变更防火墙或 NAT、设置宿主机路由、写入原有 EasyTier 目录或重启原服务。若没有对应端口映射，在目标机监听并不代表外网可访问。通配地址会在所有 IPv4 接口监听。
+- 在向导确认或命令行带 `--apply` 后，首次安装创建系统用户和组 `et-orbit`、新目录、独立的 systemd 服务及开机启动目标，执行 daemon-reload。首次安装不会安装系统软件、变更防火墙或 NAT、设置宿主机路由、写入原有 EasyTier 目录或重启原服务。若没有对应端口映射，在目标机监听并不代表外网可访问。通配地址会在所有 IPv4 接口监听。
 - 新服务消耗额外 CPU、内存和带宽，每个活跃房间启动一个独立签发进程。升级、备份和回滚会短暂停止本套 Orbit 服务，包括同机的新中继，已有私人网络继续由原有服务负责。操作前后比较原有两个服务的主进程、调用编号和状态。
 - 需要两台设备时，用一台运行 `hub` 和本机中继，另一台运行 `relay`。也可只用一台，或省略 hub 的 `local_relay` 并使用独立中继。每台机器安装一个 Orbit 实例。仅在可信、单租户主机上使用。EasyTier Web 2.6.4 接受的两个内部令牌会出现在其进程参数中，有读取权限的本机用户可能看到。不要分享服务完整状态、命令行、数据目录或密钥文件。
 - 生产模式会让连接成功的设备按下发配置启用虚拟网卡。服务器使用无 TUN 的独立中继和签发进程。先在测试设备验证路由和权限，避免新房间网段与其他服务器、私人网络或本机局域网重叠。
@@ -62,8 +70,8 @@ bash /root/orbit-hub.run --relay-profile /root/relay-relay1.json
 ```bash
 umask 077
 sha256sum --ignore-missing -c SHA256SUMS
-tar --no-same-owner --no-same-permissions -xzf et-orbit-0.10.0-linux-amd64.tar.gz
-cd et-orbit-0.10.0-linux-amd64
+tar --no-same-owner --no-same-permissions -xzf et-orbit-0.10.1-linux-amd64.tar.gz
+cd et-orbit-0.10.1-linux-amd64
 python3 -IB orbitctl.py --version
 cp hub.example.json site.json
 python3 -IB orbitctl.py plan --config site.json

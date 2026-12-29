@@ -33,7 +33,7 @@ BASE = {"PATH": PATH, "LANG":"C.UTF-8", "NO_PROXY":"*"}
 ROLES = ["host", "web", "rooms", "relay", "edge"]
 NAMES = [f"et-orbit-{key}.service" for key in ROLES] + [TARGET]
 VERSION = (SRC / "VERSION").read_text().strip()
-SUPPORTED_VERSION = r"(?:0\.5\.[0-9]+|0\.(?:6|10)\.0(?:-dev(?:\.[23])?)?)"
+SUPPORTED_VERSION = r"(?:0\.5\.[0-9]+|0\.(?:6\.0|10\.[01])(?:-dev(?:\.[23])?)?)"
 UPSTREAM = ["easytier.service", "easytier-web.service"]
 
 
@@ -72,7 +72,7 @@ def inputs(source, plan, upstream):
     items = {}
     for line in manifest:
         h, sep, name = line.partition("  ")
-        require(sep and name in FILES | {"hub.example.json","README.md","hub.py","promote.py"} and name not in items,
+        require(sep and name in FILES | {"hub.example.json","README.md","hub.py","promote.py","upstream.py","migrate.py"} and name not in items,
                 "manifest_unexpected_entry")
         require(digest(source/name) == h, "package_digest")
         items[name] = source/name

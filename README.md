@@ -42,7 +42,7 @@ Get-Content .\SHA256SUMS
 | [Windows 客户端](desktop/) | 同时管理多台服务器、切换房间、查看成员、网络诊断、访问原生管理入口 |
 | [Web 管理端](web/) | 管理设备、房间、成员、访问规则和中继设置 |
 | [Go 后端](backend/) | 提供独立的设备接入和管理 API，处理报到、房间成员关系和配置下发 |
-| [Linux 一键安装](deploy/#一键安装) | Orbit 0.10.0 管理端、Web 和设备网关。支持外置中继或同机启动原版 EasyTier 2.6.4 |
+| [Linux 全新安装与配置](deploy/INSTALL.zh-CN.md) | 服务端安装工具 0.10.1，支持离线安装、单机或双中继、保留原私人网络并行部署、兼容中继的迁移与恢复 |
 
 设备接入地址、管理地址与中继地址各有用途。Orbit 需要配套后端，不能将原版配置链接或中继地址直接当作设备接入地址。新部署请先用独立测试环境，并选择与现有局域网不重叠的虚拟网段。
 
@@ -76,7 +76,7 @@ python3 -IB -m unittest discover -s deploy/tests
 python3 -IB deploy/pack.py
 ```
 
-输出位于 `deploy/dist/0.10.0/`。服务器只需上传 `orbit-hub.run`。Windows 的 `Copy-Hub-Command.cmd` 需要同目录下的 `SHA256SUMS` 和 `orbit-hub.run`，双击后仅复制二号机安装命令。详见[部署手册](deploy/README.md)。
+输出位于 `deploy/dist/0.10.1/`。Windows 解压 `Orbit-Hub-0.10.1-Xshell.zip` 后双击 `Copy-Hub-Command.cmd` 复制带校验的向导命令。用 Xftp 上传 `orbit-hub.run` 到服务器的 `/root/`。全新服务器另需原版 EasyTier 2.6.4 Linux x86_64 ZIP。详见[安装指南](deploy/INSTALL.zh-CN.md)及[运维说明](deploy/README.md)。
 
 ## 测试范围与使用边界
 

@@ -49,12 +49,14 @@ jobs:
           cd "deploy/dist/$(cat deploy/VERSION)"
           sha256sum -c SHA256SUMS
           bash -n orbit-hub.run
+          python3 -m zipfile -t "Orbit-Hub-$(cat ../../VERSION)-Xshell.zip"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: orbit-hub-debian13-amd64
           path: |
             deploy/dist/*/orbit-hub.run
             deploy/dist/*/Copy-Hub-Command.cmd
+            deploy/dist/*/Orbit-Hub-*-Xshell.zip
             deploy/dist/*/et-orbit-*-linux-amd64.tar.gz
             deploy/dist/*/SHA256SUMS
           if-no-files-found: error

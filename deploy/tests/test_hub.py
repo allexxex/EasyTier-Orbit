@@ -87,7 +87,7 @@ class HubTests(unittest.TestCase):
             (["2","https://orbit.internal:31443","10.1.1.1:32010","",""],
              [*PUBLIC[:2],"--cert","/root/fullchain.pem","--key","/root/privkey.pem",
               "--external-relay","10.1.1.1:32010"]),
-            (["3","https://orbit.internal:31443","10.1.1.1:32010","/root/chain.pem","/root/key.pem"],
+            (["3","https://orbit.internal:31443","10.1.1.1:32010","","/root/chain.pem","/root/key.pem"],
              [*PUBLIC,"--relay-endpoint","10.1.1.1:32010"])
         ]:
             a=hub.options([])
@@ -101,6 +101,7 @@ class HubTests(unittest.TestCase):
             for f in ("host","Lock","old","inputs","check_site"):
                 context.enter_context(patch.object(ctl,f))
             context.enter_context(patch("os.umask"))
+            context.enter_context(patch.object(hub.upstream,"resolve"))
             context.enter_context(patch("os.path.lexists",return_value=False))
             context.enter_context(patch("shutil.which",return_value="/usr/bin/unshare"))
             run=context.enter_context(patch.object(ctl,"cmd"))

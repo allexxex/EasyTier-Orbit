@@ -18,10 +18,10 @@ set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
   "if ($lines.Count -ne 1) { throw 'manifest' }; $hash=$lines[0].Substring(0,64).ToLowerInvariant();" ^
   "if ((Get-FileHash -LiteralPath $run -Algorithm SHA256).Hash -ne $hash) { throw 'digest' };" ^
   "} catch { [Console]::Error.WriteLine('Check orbit-hub.run and SHA256SUMS in this folder. No command copied.'); exit 1 };" ^
-  "$q=[char]39; $cmd='echo '+$q+$hash+'  /root/orbit-hub.run'+$q+' | sha256sum -c - && bash /root/orbit-hub.run --server2';" ^
+  "$q=[char]39; $cmd='echo '+$q+$hash+'  /root/orbit-hub.run'+$q+' | sha256sum -c - && bash /root/orbit-hub.run';" ^
   "if ($env:ORBIT_HUB_PRINT) { [Console]::WriteLine($cmd); exit 0 };" ^
   "try { Set-Clipboard -Value $cmd } catch { [Console]::Error.WriteLine('Cannot copy. Run Copy-Hub-Command.cmd --print instead.'); exit 1 };" ^
-  "Write-Host 'Command copied. Upload orbit-hub.run to /root/orbit-hub.run with Xftp in binary mode.'; Write-Host 'Paste into the server 2 root shell in Xshell and press Enter.'"
+  "Write-Host 'Command copied. Upload orbit-hub.run to /root/orbit-hub.run with Xftp in binary mode.'; Write-Host 'On a clean host also upload the original EasyTier Linux x86_64 v2.6.4 ZIP to /root/.'; Write-Host 'Check the target host, then paste into its root shell in Xshell and press Enter.'"
 set "rc=%errorlevel%"
 if not defined ORBIT_HUB_PRINT pause
 exit /b %rc%

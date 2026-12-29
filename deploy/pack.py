@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -17,6 +18,25 @@ from layout import FILES
 from onefile import make_installer
 
 BINARIES = {"orbit-edge", "et-rooms"}
+
+
+def xshell_kit(root, runner, helper):
+    """A self-contained Windows handoff. No source tree, credentials or upstream ZIP."""
+    items = {"orbit-hub.run": runner, "Copy-Hub-Command.cmd": helper}
+    quick = (root / "START.zh-CN.txt").read_text(encoding="utf-8-sig")
+    items["START.zh-CN.txt"] = quick.replace("\n", "\r\n").encode("utf-8-sig")
+    for name in ("INSTALL.zh-CN.md", "README.md"):
+        items[name] = (root / name).read_text(encoding="utf-8-sig").encode()
+    items["SHA256SUMS"] = "".join(
+        f"{sha256(data).hexdigest()}  {name}\n" for name, data in items.items()).encode()
+    stream = BytesIO()
+    with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
+        for name, data in items.items():
+            info = ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, data)
+    return stream.getvalue()
 
 
 def check_console(bundle):
@@ -53,7 +73,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
     if sum(bool(target) for target in (dev06, diagnostics, relay_recovery)) > 1:
         raise ValueError("ambiguous_build_target")
     base = (root / "VERSION").read_text().strip()
-    if base != "0.10.0":
+    if base != "0.10.1":
         raise ValueError("unexpected_base_version")
     suffix = "-dev.3" if relay_recovery else "-dev.2" if diagnostics else "-dev" if dev06 else ""
     version = base + suffix
@@ -64,7 +84,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
     artifact = dist / (prefix + ".tar.gz")
     sums = dist / "SHA256SUMS"
     items = {}
-    for name in sorted(FILES | {"hub.example.json", "README.md","hub.py","promote.py"}):
+    for name in sorted(FILES | {"hub.example.json", "README.md","hub.py","promote.py","upstream.py","migrate.py"}):
         if name in BINARIES:
             data = (binaries / name).read_bytes()
             if not data.startswith(b"\x7fELF\x02\x01") or data[18:20] != b"\x3e\x00":
@@ -106,13 +126,17 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
         runner = make_installer(archive_bytes, prefix, list(items))
         helper = dist/"Copy-Hub-Command.cmd"
         helper_bytes = (root/helper.name).read_bytes()
+        kit = dist/f"Orbit-Hub-{version}-Xshell.zip"
+        kit_bytes = xshell_kit(root, runner, helper_bytes)
         checksum_data = (f"{checksum}  {artifact.name}\n"
                          f"{sha256(runner).hexdigest()}  {installer.name}\n"
+                         f"{sha256(kit_bytes).hexdigest()}  {kit.name}\n"
                          f"{sha256(helper_bytes).hexdigest()}  {helper.name}\n").encode()
         candidate_sums = Path(work) / sums.name
         candidate_sums.write_bytes(checksum_data)
         if ((artifact.exists() and sha256(artifact.read_bytes()).hexdigest() != checksum)
                 or (installer.exists() and installer.read_bytes()!=runner)
+                or (kit.exists() and kit.read_bytes()!=kit_bytes)
                 or (helper.exists() and helper.read_bytes()!=helper_bytes)
                 or (sums.exists() and sums.read_bytes() != checksum_data)):
             raise ValueError("sealed_release_conflict: choose a new version for a different archive")
@@ -120,7 +144,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
         # build has already created the destination.
         if not artifact.exists():
             artifact.hardlink_to(temp)
-        for path, content in ((installer, runner), (helper, helper_bytes)):
+        for path, content in ((installer, runner), (helper, helper_bytes), (kit, kit_bytes)):
             if not path.exists():
                 candidate = Path(work)/path.name
                 candidate.write_bytes(content)

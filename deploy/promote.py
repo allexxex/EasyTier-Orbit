@@ -94,7 +94,7 @@ def _env(name):
 
 def _changes(old, new, cert, key):
     release = ctl.verify_site(old)
-    require(ctl.VERSION == "0.10.0" and _read(release / "VERSION").strip() == b"0.10.0",
+    require(ctl.VERSION in ("0.10.0","0.10.1") and _read(release / "VERSION").strip() in (b"0.10.0",b"0.10.1"),
             "publish_wrong_version")
     require(not os.path.lexists(ctl.OPT / "previous"), "publish_existing_upgrade")
     config = ctl.ETC
