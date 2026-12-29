@@ -7,7 +7,9 @@ EasyTier Orbit 是一个独立开发的虚拟局域网客户端和房间管理�
 
 **[下载 Windows 预发布版](https://github.com/allexxex/EasyTier-Orbit/releases) · [便携版使用说明](desktop/README.md) · [服务端部署](deploy/README.md) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)**
 
-## 0.9 开发分支
+## 0.9.0 预发布
+
+首次使用请从 [v0.9.0 发布页](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.9.0) 下载 `EasyTier-Orbit-0.9.0-Lite-Setup-x64.exe` 和 `SHA256SUMS`，核对文件后安装。轻量版按当前用户安装，可从开始菜单启动和系统应用列表卸载。也可以下载便携 ZIP。两版均未签名，使用系统 WebView2 和 Visual C++ x64 运行库，不提供后台服务或自动更新。安装前请从托盘退出旧客户端。
 
 便携客户端可以按需下载并校验原版 EasyTier 2.7.2，也可以导入本地文件夹。新增邀请链接、成员连接路径、链路 RTT 趋势、只读自检和多服务器托盘菜单。仅管理服务器可以跳过内核导入。详见 [0.9 使用说明](desktop/README.md)。
 
@@ -15,7 +17,7 @@ EasyTier Orbit 是一个独立开发的虚拟局域网客户端和房间管理�
 
 以下下载步骤适用于已发布的 [v0.8.0](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.8.0)，该版本仍使用脚本或手动复制导入内核。
 
-## 快速开始
+## 0.8.0 旧版使用说明
 
 1. 在 Releases 页面下载同一版本的 `EasyTier-Orbit-0.8.0-win-x64.zip` 和 `SHA256SUMS`。先核对校验值，再完整解压。Windows 需要 WebView2 和 Visual C++ x64 运行库。
 2. 仅管理服务器时，直接打开 `easytier-orbit.exe` 并添加管理地址。要加入虚拟局域网，请先按 [0.8 内核导入说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.8.0/desktop/README.md)导入原版 EasyTier 2.7.2 Windows x86_64 文件。
@@ -40,7 +42,7 @@ Get-Content .\SHA256SUMS
 
 ## 构建
 
-GitHub Actions 在 Windows x64 上构建便携 ZIP 并生成 SHA-256 清单，在 Linux 上构建 Web 和 Go 后端、执行测试。普通提交和拉取请求只做检查，匹配桌面版本的版本标签通过检查后才生成预发布。见[工作流](.github/workflows/build.yml)。
+GitHub Actions 在 Windows x64 上构建便携 ZIP 和[轻量安装包](desktop/installer/README.md)，生成 SHA-256 清单，在 Linux 上构建 Web 和 Go 后端、执行测试。普通提交和拉取请求只做检查，匹配桌面版本的版本标签通过检查后才生成预发布。见[工作流](.github/workflows/build.yml)。
 
 本地构建使用 Node.js 24、pnpm 12.28.0、Rust stable MSVC x64、Windows 构建工具和 PowerShell 7。以下命令从仓库根目录运行。
 

@@ -1,0 +1,97 @@
+"""Build the per-user Lite installer from the already verified portable archive."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+DESKTOP = HERE.parent
+NSIS_PIN = "c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1"
+FILES = ("easytier-orbit.exe", "Import-Core.ps1", "README.md",
+         "notices/THIRD-PARTY-NOTICES.zip", "notices/vue.txt", "notices/lucide-vue.txt",
+         "notices/fontsource-variable-inter.txt", "notices/tauri-api-MIT.txt",
+         "notices/tauri-api-APACHE.txt")
+LICENSES = {"notices/nsis.txt": "COPYING", "notices/nsis-modern-ui-2.txt": "Docs/Modern UI 2/License.txt"}
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build(nsis, output):
+    version = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))["version"]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("invalid application version")
+    if output and not re.fullmatch(re.escape(version) + r"(?:-[A-Za-z0-9_-]+)?", output):
+        raise ValueError("invalid release directory")
+    if digest(nsis) != NSIS_PIN:
+        raise ValueError("NSIS 3.11 archive digest mismatch")
+    root = DESKTOP / "release" / (output or version)
+    portable = root / f"EasyTier-Orbit-{version}-win-x64.zip"
+    name = f"EasyTier-Orbit-{version}-Lite-Setup-x64.exe"
+    line = f"{digest(portable)}  {portable.name}"
+    if (root / "SHA256SUMS").read_text(encoding="ascii").strip() != line:
+        raise ValueError("portable checksum mismatch")
+    publish = root / "publish"
+    if publish.exists():
+        raise FileExistsError("publish directory already exists")
+    with tempfile.TemporaryDirectory(prefix="orbit-lite-") as temp:
+        work = Path(temp)
+        with zipfile.ZipFile(nsis) as z:
+            z.extractall(work)
+        tools = work / "nsis-3.11"
+        payload = work / "payload"
+        (payload / "notices").mkdir(parents=True)
+        with zipfile.ZipFile(portable) as z:
+            if sorted(z.namelist()) != sorted("EasyTier-Orbit/" + n for n in FILES):
+                raise ValueError("unexpected portable archive")
+            for n in FILES:
+                (payload / n).write_bytes(z.read("EasyTier-Orbit/" + n))
+        for dest, src in LICENSES.items():
+            shutil.copyfile(tools / src, payload / dest)
+        sizes = 0
+        install, remove = [], []
+        for n in (*FILES, *LICENSES.keys()):
+            path = Path(n)
+            sizes += (payload / n).stat().st_size
+            sub = "" if path.parent == Path(".") else "\\" + str(path.parent)
+            install.extend([f'SetOutPath "$INSTDIR{sub}"', f'File "payload\\{path}"', "IfErrors failed"])
+            if n != FILES[0]:
+                remove.append(f'Delete "$INSTDIR\\{path}"')
+        (work / "files.nsh").write_text("\n".join(install) + "\n", encoding="ascii")
+        (work / "remove.nsh").write_text("\n".join(remove) + "\n", encoding="ascii")
+        (work / "version.nsh").write_text(
+            f'!define VERSION "{version}"\n!define KIB {(sizes + 1023) // 1024}\n', encoding="ascii")
+        shutil.copyfile(DESKTOP / "src-tauri/icons/icon.ico", work / "orbit.ico")
+        shutil.copyfile(HERE / "lite.nsi", work / "lite.nsi")
+        env = os.environ.copy()
+        for key in ("NSISDIR", "NSISCONFDIR"):
+            env.pop(key, None)
+        subprocess.run([str(tools / "makensis.exe"), "/NOCONFIG", "/V2", "/WX", "/INPUTCHARSET",
+                        "UTF8", "lite.nsi"], check=True, cwd=work, env=env,
+                       stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        with tempfile.TemporaryDirectory(dir=root, prefix="lite-") as out:
+            staging = Path(out) / "publish"
+            staging.mkdir()
+            shutil.copyfile(work / "Lite.exe", staging / name)
+            shutil.copyfile(portable, staging / portable.name)
+            if digest(staging / portable.name) != line.split()[0]:
+                raise ValueError("portable package changed")
+            manifest = line + "\n" + digest(staging / name) + "  " + name + "\n"
+            (staging / "SHA256SUMS").write_bytes(manifest.encode("ascii"))
+            staging.rename(publish)
+        print(manifest, end="")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--nsis", type=Path, required=True, help="pinned NSIS 3.11 ZIP")
+    parser.add_argument("--output", help="existing portable release directory name")
+    args = parser.parse_args()
+    build(args.nsis, args.output)

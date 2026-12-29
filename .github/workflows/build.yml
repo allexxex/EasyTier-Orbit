@@ -44,7 +44,7 @@ jobs:
           CGO_ENABLED=0 go build -mod=readonly ./cmd/...
 
   portable:
-    name: Windows x64 portable
+    name: Windows x64 portable and Lite installer
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -83,12 +83,21 @@ jobs:
           cargo test --locked --offline --release --manifest-path desktop/src-tauri/Cargo.toml
       - name: Check ZIP contents, checksums and import guards
         run: ./desktop/tests/package.ps1 -ArchiveOnly
+      - name: Build and verify the per-user Lite installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.11.zip'
+          Invoke-WebRequest -Uri 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip' -OutFile $nsis -MaximumRetryCount 3
+          python -IB desktop/installer/lite.py --nsis $nsis
+          if ($LASTEXITCODE) { throw 'Lite installer build failed' }
+          ./desktop/tests/lite.ps1 -NsisZip $nsis
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: orbit-windows-x64
           path: |
-            desktop/release/*/EasyTier-Orbit-*-win-x64.zip
-            desktop/release/*/SHA256SUMS
+            desktop/release/*/publish/EasyTier-Orbit-*-win-x64.zip
+            desktop/release/*/publish/EasyTier-Orbit-*-Lite-Setup-x64.exe
+            desktop/release/*/publish/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
 
@@ -108,7 +117,7 @@ jobs:
         with:
           name: orbit-windows-x64
           path: out
-      - name: Verify exactly the expected portable package and publish
+      - name: Verify exactly the portable ZIP, Lite installer and checksums before publishing
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -117,13 +126,14 @@ jobs:
           version="$(node -p 'require("./desktop/package.json").version')"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
           name="EasyTier-Orbit-$version-win-x64.zip"
+          lite="EasyTier-Orbit-$version-Lite-Setup-x64.exe"
           notes="release/$GITHUB_REF_NAME.md"
           test -s "$notes"
           mapfile -t zips < <(find out -type f -name "$name")
           test "${#zips[@]}" -eq 1
-          test "$(find out -type f | wc -l)" -eq 2
+          test "$(find out -type f | wc -l)" -eq 3
           folder="$(dirname "${zips[0]}")"
-          (cd "$folder" && sha256sum "$name" | cmp - SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" "$folder/$name" "$folder/SHA256SUMS" \
+          (cd "$folder" && test -s "$lite" && sha256sum "$name" "$lite" | cmp - SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" "$folder/$lite" "$folder/$name" "$folder/SHA256SUMS" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
             --title "EasyTier Orbit $GITHUB_REF_NAME · Windows x64" --notes-file "$notes"
