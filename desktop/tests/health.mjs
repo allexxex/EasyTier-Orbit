@@ -2,7 +2,13 @@
 // No host tasks, installation, downloads from the network, or server requests.
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { mkdir } from 'node:fs/promises'
+import './health-history.mjs'
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+const [major, minor, patch] = version.split('.').map(Number)
 const entry = new URL('../preview/index.html', import.meta.url)
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const errors = []
@@ -17,7 +23,8 @@ try {
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url())
     url.hash = ''
-    if (url.href === entry.href || ['data:', 'blob:'].includes(url.protocol)) return route.continue()
+    if (url.href === entry.href || ['data:', 'blob:'].includes(url.protocol))
+      return route.continue()
     errors.push('unexpected traffic')
     return route.abort()
   })
@@ -67,75 +74,81 @@ try {
     ['connected', 'connected', 'idle'],
   )
   pass('showcase_redacted_diagnostic_export')
-  await page.addInitScript(() => {
-    if (location.protocol !== 'file:') return
-    window.isTauri = true
-    const unavailable = location.hash === '#disabled'
-    const servers = ['slow', 'outage', 'expired', 'unknown', 'good'].map((key) => ({
-      device: 'https://' + key + '.example.test',
-      name: key + '-private',
-      admin: '',
-      active: true,
-    }))
-    localStorage.setItem('orbit.servers.v1', JSON.stringify({ servers, remember: true }))
-    window.calls = []
-    window.result = { configured: !unavailable, version: null, ready: false, bytes: 0 }
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: () => 1,
-      invoke: async (cmd, args) => {
-        if (cmd === 'plugin:event|listen') return 1
-        if (cmd === 'service_mode')
-          return {
-            installed: true,
-            enabled: true,
-            running: false,
-            recovering: 1,
-            origins: servers.map((s) => s.device),
+  await page.addInitScript(
+    (nextVersion) => {
+      if (location.protocol !== 'file:') return
+      window.isTauri = true
+      const unavailable = location.hash === '#disabled'
+      const servers = ['slow', 'outage', 'expired', 'unknown', 'good'].map((key) => ({
+        device: 'https://' + key + '.example.test',
+        name: key + '-private',
+        admin: '',
+        active: true,
+      }))
+      localStorage.setItem('orbit.servers.v1', JSON.stringify({ servers, remember: true }))
+      window.calls = []
+      window.result = { configured: !unavailable, version: null, ready: false, bytes: 0 }
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: () => 1,
+        invoke: async (cmd, args) => {
+          if (cmd === 'plugin:event|listen') return 1
+          if (cmd === 'core_status') return 'ready'
+          if (cmd === 'service_mode')
+            return {
+              installed: true,
+              enabled: true,
+              running: false,
+              recovering: 1,
+              origins: servers.map((s) => s.device),
+            }
+          if (cmd === 'device') {
+            if (args.base.includes('outage')) throw Error('offline')
+            if (args.base.includes('expired')) throw Error('unauthorized')
+            if (args.base.includes('slow') && window.slow === 'offline') throw Error('offline')
+            const latency_ms = args.base.includes('slow')
+              ? (window.slow ?? 140)
+              : args.base.includes('unknown')
+                ? null
+                : 27
+            return {
+              status: 'approved',
+              device_id: 'private-id',
+              hostname: 'private-host',
+              rooms: [
+                {
+                  status: 'running',
+                  enabled: true,
+                  room_enabled: true,
+                  room_id: 'private-room',
+                  name: 'private-name',
+                  instance_id: 'private-instance',
+                  virtual_ip: '10.120.4.8',
+                  online_members: 3,
+                  latency_ms,
+                  members: [{ hostname: 'private-peer' }],
+                },
+              ],
+            }
           }
-        if (cmd === 'device') {
-          if (args.base.includes('outage')) throw Error('offline')
-          if (args.base.includes('expired')) throw Error('unauthorized')
-          const latency_ms = args.base.includes('slow')
-            ? 140
-            : args.base.includes('unknown')
-              ? null
-              : 27
-          return {
-            status: 'approved',
-            device_id: 'private-id',
-            hostname: 'private-host',
-            rooms: [
-              {
-                status: 'running',
-                enabled: true,
-                room_enabled: true,
-                room_id: 'private-room',
-                name: 'private-name',
-                instance_id: 'private-instance',
-                virtual_ip: '10.120.4.8',
-                online_members: 3,
-                latency_ms,
-                members: [{ hostname: 'private-peer' }],
-              },
-            ],
+          if (cmd === 'save_diagnostics') {
+            window.report = args.report
+            return 'D:\\private\\Downloads\\Orbit-Diagnostics-1.json'
           }
-        }
-        if (cmd === 'save_diagnostics') {
-          window.report = args.report
-          return 'D:\\private\\Downloads\\Orbit-Diagnostics-1.json'
-        }
-        if (cmd === 'orbit_update') {
-          const a = args.action
-          window.calls.push(a)
-          if (a === 'check' && window.fail) throw Error('update_invalid')
-          if (a === 'check') Object.assign(window.result, { version: '0.9.1', bytes: 541000000 })
-          if (a === 'download') window.result.ready = true
-          return { ...window.result }
-        }
-        throw Error('unexpected command')
-      },
-    }
-  })
+          if (cmd === 'orbit_update') {
+            const a = args.action
+            window.calls.push(a)
+            if (a === 'check' && window.fail) throw Error('update_invalid')
+            if (a === 'check')
+              Object.assign(window.result, { version: nextVersion, bytes: 541000000 })
+            if (a === 'download') window.result.ready = true
+            return { ...window.result }
+          }
+          throw Error('unexpected command')
+        },
+      }
+    },
+    [major, minor, patch + 1].join('.'),
+  )
   // Start a fresh document so the native IPC mock is active.
   await page.goto('about:blank')
   await page.goto(entry.href)
@@ -156,6 +169,7 @@ try {
     /private|device_id|token|name|address|password|example|10\.120|unauthorized/,
   )
   const parsed = JSON.parse(report)
+  assert.equal(parsed.version, version)
   assert.deepEqual(Object.keys(parsed).sort(), ['core', 'servers', 'service', 'version'])
   assert.deepEqual(
     parsed.servers.map((s) => s.state),
@@ -165,8 +179,77 @@ try {
     assert.deepEqual(Object.keys(s).sort(), ['events', 'latency_ms', 'state'])
     assert.ok(s.events.length && s.events.length <= 12 && s.events[0].state === s.state)
     assert.ok(s.events.every((e) => Number.isInteger(e.age_s) && e.age_s >= 0))
+    assert.ok(s.events.every((e) => Object.keys(e).sort().join(',') === 'age_s,state'))
   }
   pass('multiple_servers_auth_relay_offline_no_private_fields')
+  const toggles = id('health-toggle')
+  const slow = toggles.first()
+  await slow.click()
+  assert.equal(await slow.getAttribute('aria-expanded'), 'true')
+  assert.equal(await id('health-latest').textContent(), '140 ms')
+  await page.evaluate(() => {
+    window.slow = 'offline'
+  })
+  await click('health-refresh')
+  await id('health-latest').filter({ hasText: '—' }).waitFor()
+  assert.equal(await id('health-peak').textContent(), '140 ms')
+  await page.evaluate(() => {
+    window.slow = 0
+  })
+  await click('health-refresh')
+  await id('health-latest').filter({ hasText: '< 1 ms' }).waitFor()
+  assert.equal(await id('health-peak').textContent(), '140 ms')
+  assert.ok(parseInt(await id('health-count').textContent(), 10) >= 2)
+  assert.match(await id('health-trace').getAttribute('d'), /M.*M/)
+  assert.match(await id('health-events').textContent(), /连接正常.*接入服务不可达.*中继延迟偏高/)
+  // Fill the mock chart with a changing signal and a second, visible gap.
+  for (const ms of [
+    31,
+    39,
+    42,
+    35,
+    28,
+    34,
+    55,
+    65,
+    53,
+    69,
+    113,
+    'offline',
+    51,
+    42,
+    34,
+    39,
+    36,
+    29,
+    31,
+    28,
+  ]) {
+    await page.evaluate((value) => {
+      window.slow = value
+    }, ms)
+    await click('health-refresh')
+    await id('health-latest')
+      .filter({ hasText: ms === 'offline' ? '—' : ms + ' ms' })
+      .waitFor()
+  }
+  assert.ok((await id('health-trace').getAttribute('d')).split('M').length >= 4)
+  const shots = new URL('../screenshots/', import.meta.url)
+  await mkdir(shots, { recursive: true })
+  await page.setViewportSize({ width: 1010, height: 750 })
+  await page.mouse.move(1, 1)
+  await page.screenshot({ path: fileURLToPath(new URL('health-history.png', shots)) })
+  await page.setViewportSize({ width: 680, height: 480 })
+  await layout()
+  await toggles.nth(1).click()
+  assert.equal(await slow.getAttribute('aria-expanded'), 'false')
+  assert.equal(await id('health-history').count(), 1)
+  assert.equal(await id('health-count').textContent(), '0 次')
+  assert.equal(await id('health-trace').count(), 0)
+  await toggles.nth(1).click()
+  assert.equal(await id('health-history').count(), 0)
+  await page.setViewportSize({ width: 810, height: 568 })
+  pass('per_server_history_gap_recovery_and_compact_layout')
   await page.getByLabel('返回设置').click()
   await click('updates')
   await layout()

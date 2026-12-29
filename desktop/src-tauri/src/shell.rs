@@ -57,6 +57,59 @@ fn check_view(window: &WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub(crate) async fn core_status(window: WebviewWindow) -> Result<String, String> {
+    check_view(&window)?;
+    tauri::async_runtime::spawn_blocking(crate::runtime::status)
+        .await
+        .map_err(|_| "core_check")?
+}
+
+// A path never crosses the webview boundary. Only the folder picked by the
+// user in this operation can be used, and only one picker may be open.
+#[tauri::command]
+async fn import_core(window: WebviewWindow) -> Result<Option<String>, String> {
+    check_view(&window)?;
+    if cfg!(feature = "installed") {
+        return Err("core_installed".into());
+    }
+    let owner = window.hwnd().map_err(|_| "picker_failed")?.0 as isize;
+    tauri::async_runtime::spawn_blocking(move || {
+        static PICKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = PICKING.try_lock().map_err(|_| "core_busy")?;
+        let Some(path) = crate::picker::pick(owner)? else {
+            return Ok(None);
+        };
+        crate::runtime::import(path.to_str().ok_or("core_source")?).map(Some)
+    })
+    .await
+    .map_err(|_| "core_write")?
+}
+
+// Only this fixed HTTPS destination may be opened, never a caller-supplied URL.
+#[tauri::command]
+fn core_release(window: WebviewWindow) -> Result<(), String> {
+    use windows::{
+        core::{w, PCWSTR},
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+    check_view(&window)?;
+    let result = unsafe {
+        ShellExecuteW(
+            Some(window.hwnd().map_err(|_| "core_link")?),
+            w!("open"),
+            w!("https://github.com/EasyTier/EasyTier/releases/tag/v2.7.2"),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize <= 32 {
+        return Err("core_link".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn device(
     window: WebviewWindow,
     session: State<'_, Session>,
@@ -297,6 +350,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             device,
             admin,
+            core_status,
+            import_core,
+            core_release,
             lock,
             copy_ip,
             orbit_update,
@@ -357,6 +413,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tauri::command(rename = "core_status")]
+    fn lab_core_status(session: State<'_, Session>) -> Result<&'static str, String> {
+        // The network lab uses a separate runtime outside the test executable's folder.
+        crate::engine::Engine::preflight(&session.core)?;
+        Ok("ready")
+    }
 
     #[tauri::command]
     fn checkpoint(app: AppHandle, stage: String) {
@@ -423,7 +486,12 @@ mod tests {
                 core: Path::new(env!("CARGO_MANIFEST_DIR")).join("core"),
             })
             .invoke_handler(tauri::generate_handler![
-                device, admin, lock, autostart, checkpoint
+                device,
+                admin,
+                lock,
+                autostart,
+                lab_core_status,
+                checkpoint
             ])
             .setup(move |app| {
                 let handle = app.handle().clone();

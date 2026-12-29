@@ -378,6 +378,14 @@ footer svg {
   font-size: 12px;
   color: #8b95a7;
 }
+.version:hover:enabled {
+  color: var(--blue);
+}
+.connect > .runtime-hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  text-wrap: balance;
+}
 .page {
   max-width: 1090px;
   margin: 0 auto;

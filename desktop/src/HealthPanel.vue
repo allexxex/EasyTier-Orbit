@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ArrowLeft, Download, RefreshCw } from '@lucide/vue'
+import { computed, nextTick, ref } from 'vue'
+import { ArrowLeft, ChevronDown, Download, RefreshCw } from '@lucide/vue'
 import { demo, message, saveDiagnostics } from './api'
-import { statuses, type health } from './health'
-import { title } from './servers'
+import { formatLatency, statuses, type health } from './health'
+import { title, type Server } from './servers'
+import LatencyHistory from './LatencyHistory.vue'
 
 const props = defineProps<{ diagnostics: ReturnType<typeof health>; recovering?: number }>()
 defineEmits<{ back: []; refresh: [] }>()
@@ -19,10 +20,21 @@ const mode = computed(() =>
         stopped: '停止或恢复中',
       }[service.value],
 )
-const syncing = computed(() => observed.value.some(({ server }) => server.syncing || server.pending))
+const syncing = computed(() =>
+  observed.value.some(({ server }) => server.syncing || server.pending),
+)
 const saving = ref(false)
 const exported = ref('')
 const error = ref('')
+const expanded = ref<Server>()
+async function toggle(server: Server, event: Event) {
+  const row = (event.currentTarget as HTMLElement).parentElement
+  expanded.value = expanded.value === server ? undefined : server
+  if (expanded.value) {
+    await nextTick()
+    row?.scrollIntoView({ block: 'nearest' })
+  }
+}
 async function save() {
   if (saving.value) return
   saving.value = true
@@ -55,26 +67,43 @@ async function save() {
     </div>
     <div v-if="observed.length" class="server-status">
       <article
-        v-for="({ server, state, latency_ms }, i) of observed"
-        :key="i"
+        v-for="{ server, state, latency_ms, samples, events } of observed"
+        :key="server.device || server.admin"
         data-testid="health-row"
       >
-        <div class="line">
-          <strong :title="title(server)">{{ title(server) }}</strong>
-          <span
-            :class="{
-              good: state === 'connected',
-              warning: !['idle', 'connected', 'pending', 'admin', 'starting'].includes(state),
-            }"
-            >{{ statuses[state][0] }}</span
-          >
-        </div>
-        <p>
-          <template v-if="latency_ms != null">最高中继延迟 {{ latency_ms }} ms</template>
-          <template v-if="state !== 'connected'"
-            >{{ latency_ms != null ? ' · ' : '' }}{{ statuses[state][1] }}</template
-          >
-        </p>
+        <button
+          class="inspect"
+          data-testid="health-toggle"
+          :aria-expanded="expanded === server"
+          title="查看中继延迟与状态变化"
+          @click="toggle(server, $event)"
+        >
+          <span class="line">
+            <strong :title="title(server)">{{ title(server) }}</strong>
+            <span
+              :class="{
+                good: state === 'connected',
+                warning: !['idle', 'connected', 'pending', 'admin', 'starting'].includes(state),
+              }"
+              >{{ statuses[state][0] }}</span
+            >
+            <ChevronDown aria-hidden="true" />
+          </span>
+          <small>
+            <template v-if="latency_ms != null"
+              >最高中继延迟 {{ formatLatency(latency_ms) }}</template
+            >
+            <template v-if="state !== 'connected'"
+              >{{ latency_ms != null ? ' · ' : '' }}{{ statuses[state][1] }}</template
+            >
+          </small>
+        </button>
+        <LatencyHistory
+          v-if="expanded === server"
+          :samples="samples"
+          :current="latency_ms"
+          :events="events"
+        />
       </article>
     </div>
     <p v-else class="empty-status">添加服务器后可查看连接状态。</p>
@@ -129,9 +158,26 @@ h2 button {
 }
 article {
   border-bottom: 1px solid var(--hair);
-  padding: 12px 2px;
+}
+.inspect {
+  display: block;
+  width: 100%;
+  padding: 10px 2px;
+  text-align: left;
+}
+.inspect:hover strong {
+  color: var(--blue);
+}
+.inspect svg {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+.inspect[aria-expanded='true'] svg {
+  transform: rotate(180deg);
 }
 .line strong {
+  margin-right: auto;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -150,7 +196,6 @@ article {
   color: #99520a;
 }
 small,
-article p,
 .saved {
   font-size: 12px;
   line-height: 1.7;

@@ -37,6 +37,7 @@ import {
   LogOut,
   Activity,
   ArrowUpCircle,
+  Cpu,
 } from '@lucide/vue'
 import logo from './orbit.svg'
 import {
@@ -60,12 +61,14 @@ import {
 
 import ServerList from './ServerList.vue'
 import HealthPanel from './HealthPanel.vue'
+import CorePanel from './CorePanel.vue'
+import { useCore } from './core'
 import UpdatePanel from './UpdatePanel.vue'
 import { health, fault, statuses as healthLabels, version } from './health'
 import { useUpdates } from './updates'
 import Console from './admin/Console.vue'
 import { profiles, server, title, connected, reset, type Server, type Profile } from './servers'
-type Dialog = 'profile' | 'remove' | 'servers' | 'join' | 'settings' | 'members' | 'admin' | 'help' | 'health' | 'updates' | ''
+type Dialog = 'profile' | 'remove' | 'servers' | 'join' | 'settings' | 'members' | 'admin' | 'help' | 'health' | 'updates' | 'core' | ''
 const exampleInfo =
   import.meta.env.MODE === 'showcase'
     ? {
@@ -117,6 +120,9 @@ const editing = ref<Server>()
 const saving = ref(false)
 const mode = ref<ServiceMode>()
 const diagnostics = health(servers, active, mode)
+const core = useCore()
+const fromSettings = ref(false)
+const needsCore = computed(() => core.state === 'missing' || core.state === 'invalid')
 const updates = useUpdates()
 const modePrompt = ref(false)
 const switching = ref(false)
@@ -229,6 +235,14 @@ function edit() {
   clearSecrets()
 }
 function close() {
+  if (dialog.value === 'core' && !core.needed) {
+    for (const s of new Set([...servers, active.value])) {
+      if (s.fault === 'core' && [message('core_missing'), message('core_integrity')].includes(s.error)) {
+        s.fault = null
+        s.error = ''
+      }
+    }
+  }
   modePrompt.value = false
   modal.value?.close()
   dialog.value = ''
@@ -240,6 +254,10 @@ function close() {
 async function open(name: Dialog, id = '', item?: Server) {
   if (name === 'members' && stale.value) return
   if ((busy.value && name !== 'servers') || saving.value || (name === 'join' && !canJoin.value)) return
+  if (name === 'core') {
+    fromSettings.value = dialog.value === 'settings'
+    if (!core.task) void core.perform('check')
+  }
   close()
   if (name === 'admin' || name === 'profile' || name === 'remove') {
     editing.value = name === 'admin' ? active.value : item
@@ -421,6 +439,7 @@ async function run(s: Server, action: Action, form: Form = {}, id = '', backgrou
   } catch (e) {
     if (ticket !== s.ticket) return
     const key = reason(e)
+    core.failed(key)
     const issue = fault(key)
     if (
       action === 'register' &&
@@ -462,6 +481,7 @@ async function apply(action: Action, form: Form = {}, id = '') {
   const s = active.value
   if (s.pending || ((action === 'join' || action === 'toggle') && !canJoin.value)) return
   if (action === 'register') {
+    if (needsCore.value) return open('core')
     if (!s.address.trim() || (s.wantPass && !access.value)) return
     if (s.wantPass) form.registration_password = access.value
     if (s.replaceInvalid) form.replace_invalid = true
@@ -535,6 +555,7 @@ function privateOnHide() {
 }
 onMounted(async () => {
   if (!demo) {
+    const startupCore = core.perform('check')
     unsub.push(await on('tray-disconnect', forgetAll), await on('private-lock', hide))
     document.addEventListener('visibilitychange', privateOnHide)
     try {
@@ -545,8 +566,16 @@ onMounted(async () => {
     } catch (e) {
       notify(message(e))
     }
+    await startupCore
     if (active.value.admin && !active.value.device) admin.value = true
-    for (const s of servers) if (s.active) void run(s, 'resume')
+    // A freshly extracted portable copy can share the previous version's
+    // profile. Don't dispatch resume/disconnect or rewrite the saved profile
+    // while the new folder is still missing its runtime.
+    for (const s of servers) {
+      if (!s.active) continue
+      if (core.needed && !mode.value?.enabled) s.active = false
+      else void run(s, 'resume')
+    }
   } else if (location.hash === '#rooms' || location.hash === '#admin') {
     await example()
     if (location.hash === '#admin') {
@@ -703,15 +732,22 @@ onUnmounted(() => {
               ></span>
             </label>
             <p role="alert" v-if="error && !dialog"><CircleAlert />{{ error }}</p>
+            <button v-if="needsCore" data-testid="core-setup" type="button"
+              class="primary wide" :disabled="!!busy" @click="open('core')">
+              <Cpu />{{ core.state === 'missing' && !mode?.installed ? '导入 EasyTier 内核' : '检查 EasyTier 内核' }}
+            </button>
             <button
+              v-else
               data-testid="connect"
               class="primary wide"
-              :disabled="!!busy || !address.trim() || (wantPass && !access)"
+              :disabled="!!busy || core.task === 'check' || !address.trim() || (wantPass && !access)"
             >
-              <LoaderCircle v-if="busy" class="spin" />{{
-                busy ? '连接中' : wantPass ? '确认报到' : replaceInvalid ? '重新报到' : '连接服务器'
-              }}<ArrowRight v-if="!busy" />
+              <LoaderCircle v-if="busy || core.task === 'check'" class="spin" />{{
+                busy ? '连接中' : core.task === 'check' ? '正在检查内核' :
+                wantPass ? '确认报到' : replaceInvalid ? '重新报到' : '连接服务器'
+              }}<ArrowRight v-if="!busy && !core.task" />
             </button>
+            <p v-if="needsCore" class="runtime-hint">设备报到需要内核。仅管理服务器可从右上角添加管理地址。</p>
             <button
               v-if="demo && !wantPass && !servers.length"
               type="button"
@@ -847,7 +883,9 @@ onUnmounted(() => {
         }}</span
       >
       <span v-if="data && !admin"><Monitor />{{ data.hostname }}</span>
-      <span v-else class="version">EasyTier Core 2.7.2</span>
+      <button v-else class="version" data-testid="core-footer" :disabled="!!busy" @click="open('core')">
+        EasyTier Core 2.7.2 · {{ core.label }}
+      </button>
     </footer>
     <dialog
       ref="modal"
@@ -944,6 +982,7 @@ onUnmounted(() => {
           <p v-else class="empty-roster">此房间仅显示在线人数。</p>
         </section>
         <HealthPanel v-if="dialog==='health'" :diagnostics="diagnostics" :recovering="mode?.recovering" @refresh="refreshHealth" @back="open('settings')" />
+        <CorePanel v-if="dialog === 'core'" :core="core" :installed="!!mode?.installed" :from-settings="fromSettings" @back="fromSettings ? open('settings') : close()" />
         <UpdatePanel v-if="dialog==='updates'" :updates="updates" @back="open('settings')" />
         <section v-if="dialog === 'settings' && modePrompt" data-testid="service-confirm">
           <h2>{{ mode?.enabled ? '停用服务模式' : '启用服务模式' }}</h2>
@@ -1033,6 +1072,9 @@ onUnmounted(() => {
           </button>
           <button class="option" data-testid="admin" @click="open('admin')">
             <ShieldCheck />{{ active.admin ? '修改管理地址' : '配置管理控制台' }}<ChevronRight />
+          </button>
+          <button class="option" data-testid="core-settings" @click="open('core')">
+            <Cpu />EasyTier 内核<span class="mode-state" :class="{ live: !core.needed }">{{ core.label }}<ChevronRight /></span>
           </button>
           <div class="tools">
             <button data-testid="diagnostics" @click="open('health')"><Activity />网络诊断</button>

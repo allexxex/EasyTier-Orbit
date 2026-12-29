@@ -1,8 +1,8 @@
-import { computed, watch, type Ref } from 'vue'
+import { computed, shallowRef, watch, type Ref } from 'vue'
 import type { ServiceMode } from './api'
 import type { Server } from './servers'
 
-export const version = '0.8.0'
+export const version = '0.9.0'
 export const statuses = {
   idle: ['未连接', '在服务器列表选择连接。'],
   admin: ['仅管理', '未设置设备接入地址。'],
@@ -21,6 +21,17 @@ export const statuses = {
 } as const
 type State = keyof typeof statuses
 export type Fault = Extract<State, 'offline' | 'auth' | 'service' | 'core' | 'config'>
+export const sampleLimit = 30
+export const formatLatency = (ms: number | null) =>
+  ms == null ? '—' : ms < 1 ? '< 1 ms' : ms + ' ms'
+export type HealthEvent = { state: State; at: number; time: string }
+type Observation = {
+  server: Server
+  state: State
+  latency_ms: number | null
+  samples: (number | null)[]
+  events: HealthEvent[]
+}
 
 export function fault(key: string): Fault | null {
   if (['invalid_registration_password', 'unauthorized', 'credential_store'].includes(key))
@@ -59,23 +70,44 @@ function assess(s: Server): { state: State; latency_ms: number | null } {
   return { state: maximum >= 100 ? 'relay_slow' : 'connected', latency_ms: Math.round(maximum) }
 }
 
-export function health(servers: Server[], current: Ref<Server>, mode: Ref<ServiceMode | undefined>) {
-  const observed = computed(() => {
+export function health(
+  servers: Server[],
+  current: Ref<Server>,
+  mode: Ref<ServiceMode | undefined>,
+) {
+  const updates = computed(() => {
     const all = [...servers]
     if (!all.includes(current.value) && current.value.fault && all.length < 12)
       all.push(current.value)
-    return all.map((server) => ({ server, ...assess(server) }))
+    return all.map((server) => ({
+      server,
+      endpoint: server.device || server.admin,
+      snapshot: server.data,
+      ...assess(server),
+    }))
   })
-  const history = new WeakMap<Server, { state: State; at: number }[]>()
+  const observed = shallowRef<Observation[]>([])
   watch(
-    observed,
-    (values) => {
-      for (const { server, state } of values) {
-        const list = history.get(server) ?? []
-        if (list[0]?.state === state) continue
-        list.unshift({ state, at: performance.now() })
-        history.set(server, list.slice(0, 12))
-      }
+    updates,
+    (values, previous) => {
+      observed.value = values.map(({ server, endpoint, snapshot, state, latency_ms }) => {
+        // A profile can be edited in place. Never carry measurements across endpoints.
+        const index =
+          previous?.findIndex((v) => v.server === server && v.endpoint === endpoint) ?? -1
+        const last = observed.value[index]
+        let events = last?.events ?? []
+        if (last?.state !== state) {
+          const time = new Date().toTimeString().slice(0, 8)
+          events = [{ state, at: performance.now(), time }, ...events].slice(0, 12)
+        }
+        let samples = last?.samples ?? []
+        // A completed refresh replaces the snapshot, even when its latency is unchanged.
+        // Another server refreshing (or just opening this panel) must not add a sample.
+        const fresh = snapshot && snapshot !== previous?.[index]?.snapshot
+        const gap = latency_ms == null && samples.at(-1) != null
+        if (fresh || gap) samples = [...samples, latency_ms].slice(-sampleLimit)
+        return { server, state, latency_ms, samples, events }
+      })
     },
     { immediate: true },
   )
@@ -98,10 +130,10 @@ export function health(servers: Server[], current: Ref<Server>, mode: Ref<Servic
       version,
       core: '2.7.2',
       service: service.value,
-      servers: observed.value.map(({ server, state, latency_ms }) => ({
+      servers: observed.value.map(({ state, latency_ms, events }) => ({
         state,
         latency_ms,
-        events: (history.get(server) || []).map(({ state, at }) => ({
+        events: events.map(({ state, at }) => ({
           state,
           age_s: Math.min(86400, Math.max(0, Math.floor((now - at) / 1000))),
         })),

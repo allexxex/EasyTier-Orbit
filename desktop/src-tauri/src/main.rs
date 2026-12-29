@@ -1,11 +1,15 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 mod diagnostics;
 mod engine;
+mod picker;
+mod runtime;
 mod service;
 mod shell;
 mod update;
 
+#[cfg(all(test, not(feature = "installed")))]
+mod core_window_test;
 #[cfg(test)]
 mod live_test;
 

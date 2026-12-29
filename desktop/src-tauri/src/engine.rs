@@ -53,7 +53,7 @@ const START: &str = "core_start";
 const INTEGRITY: &str = "core_integrity";
 const CORE: &str = "easytier-core.exe";
 // Upstream 2.7.2 Windows x86_64, verified against the official v2.7.2 release archive.
-const PINNED: [(&str, &str); 3] = [
+pub(super) const PINNED: [(&str, &str); 3] = [
     (
         CORE,
         "e0b4c1fdb1041e179235451ad6433d691e4b2978e87e8c762db48cb7baa747a9",
@@ -281,23 +281,31 @@ fn verify(runtime: &Path) -> io::Result<Vec<File>> {
     // between hashing, process creation and a later DLL load.
     let mut locks = vec![directory];
     for (name, expected) in PINNED {
-        let mut file = File::options()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(runtime.join(name))?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut sum = Sha256::new();
-        io::copy(&mut file, &mut sum)?;
-        if format!("{:x}", sum.finalize()) != expected {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        locks.push(file);
+        locks.push(verified_file(&runtime.join(name), expected)?);
     }
     Ok(locks)
+}
+
+/// Return the same locked handle that was hashed. The cursor is at EOF.
+pub(super) fn verified_file(path: &Path, expected: &str) -> io::Result<File> {
+    let mut file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || meta.len() > 64 * 1024 * 1024
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut sum = Sha256::new();
+    io::copy(&mut file, &mut sum)?;
+    if format!("{:x}", sum.finalize()) != expected {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
 }
 
 struct Workspace(PathBuf);

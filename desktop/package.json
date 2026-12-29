@@ -1,6 +1,6 @@
 {
   "name": "easytier-orbit",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,7 @@
     "check": "vue-tsc --noEmit",
     "build": "pnpm run check && vite build && node scripts/check-bundle.mjs",
     "preview": "vite build --mode showcase",
-    "test": "pnpm run preview && node tests/ui.mjs && node tests/multi.mjs && node tests/health.mjs && node tests/release-feed.mjs",
+    "test": "pnpm run preview && node tests/ui.mjs && node tests/multi.mjs && node tests/core.mjs && node tests/health.mjs && node tests/release-feed.mjs",
     "icons": "node scripts/icon.mjs"
   },
   "dependencies": {
