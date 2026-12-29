@@ -166,6 +166,15 @@ class SignedUpdates(unittest.TestCase):
         self.assertNotIn("PartOf=et-orbit.target",u.PANEL_SERVICE_TEXT)
         self.assertNotIn("sh -c",u.PANEL_SERVICE_TEXT)
 
+    def test_template_preflight_uses_concrete_instance_without_starting(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp,patch.object(ctl,"UNITS",Path(tmp)), \
+                patch.object(ctl,"system",return_value=SimpleNamespace(stdout="not-found")) as system,patch.object(ctl,"write") as write:
+            u.panel_units(install=True)
+            calls=[c.args for c in system.call_args_list]
+            self.assertEqual(calls,[("show",u.PANEL_SOCKET,"-p","LoadState","--value"),("show","et-orbit-update-panel@orbit-preflight.service","-p","LoadState","--value")])
+            self.assertEqual(write.call_count,2)
+
     def test_unsigned_or_network_failure_never_stages_or_stops(self):
         with tempfile.TemporaryDirectory() as temp:
             current=Path(temp); (current/"VERSION").write_text("0.11.5\n")

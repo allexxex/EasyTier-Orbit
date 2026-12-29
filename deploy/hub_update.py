@@ -111,7 +111,10 @@ def panel_units(install=False):
             require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode & 0o022
                     and info.st_size<4096 and path.read_text()==text,"unexpected_panel_update_unit")
         elif install:
-            require(ctl.system("show",name,"-p","LoadState","--value",check=False).stdout.strip()=="not-found",
+            # A template is not a loadable unit instance. Query a harmless,
+            # never-started concrete instance to detect preexisting templates.
+            probe_name=name.replace("@.service","@orbit-preflight.service")
+            require(ctl.system("show",probe_name,"-p","LoadState","--value",check=False).stdout.strip()=="not-found",
                     "unexpected_panel_update_unit")
             ctl.write(path,text,0o644)
 
