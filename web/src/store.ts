@@ -21,6 +21,7 @@ type NativeParent = Window & {
   ) => Promise<{ status: number; data: unknown }>
 }
 const key = 'et.rooms.admin'
+const ownerKey = key + '.owner'
 let token = demo ? 'preview' : desktop ? '' : sessionStorage.getItem(key) || ''
 export type Dialog =
   | 'edit'
@@ -34,10 +35,15 @@ export type Dialog =
   | 'logout'
   | 'pause'
   | 'grant'
+  | 'reset-admin'
   | 'copy'
   | ''
 export const ui = reactive({
   auth: !!token,
+  owner: demo || desktop || sessionStorage.getItem(ownerKey) !== 'false',
+  forcePassword: false,
+  initialPassword: '',
+  initialDevice: '',
   page: 'rooms',
   modal: '' as Dialog,
   rid: '',
@@ -138,9 +144,11 @@ let rev = 0
 function clearLogin() {
   ++rev
   token = ''
-  if (!demo && !desktop) sessionStorage.removeItem(key)
+  if (!demo && !desktop) { sessionStorage.removeItem(key); sessionStorage.removeItem(ownerKey) }
   close()
   ui.auth = false
+  ui.forcePassword = false
+  ui.initialPassword = ui.initialDevice = ''
   ui.drawer = ''
   ui.page = 'rooms'
   ui.drag = ''
@@ -197,7 +205,7 @@ export async function call<T>(path: string, method = 'GET', body?: unknown): Pro
 }
 let polling = false
 export async function refresh(manual = false) {
-  if (!token) return
+  if (!token || ui.forcePassword) return
   const v = ++rev
   polling = true
   try {
@@ -239,16 +247,23 @@ export async function refresh(manual = false) {
   }
 }
 export const poll = () => {
-  if (!document.hidden && !ui.busy && !polling && token) void refresh()
+  if (!document.hidden && !ui.busy && !polling && token && !ui.forcePassword) void refresh()
 }
-export async function login(password: string) {
+export async function login(password: string, deviceId = "") {
   if (ui.busy) return
   ui.busy = true
   ui.error = ''
   try {
-    const result = await call<{ token: string }>('login', 'POST', { password })
-    if (!demo && !desktop) sessionStorage.setItem(key, result.token)
+    const result = await call<{ token: string; owner?: boolean; must_change_password?: boolean }>('login', 'POST', deviceId ? { password, device_id: deviceId } : { password })
     token = result.token
+    ui.owner = result.owner ?? !deviceId
+    ui.forcePassword = !!result.must_change_password
+    if (ui.forcePassword) {
+      ui.auth = false
+      if (!demo && !desktop) { sessionStorage.removeItem(key); sessionStorage.removeItem(ownerKey) }
+      return
+    }
+    if (!demo && !desktop) { sessionStorage.setItem(key, result.token); sessionStorage.setItem(ownerKey, String(ui.owner)) }
     ui.auth = true
     ui.loading = true
     await refresh()
@@ -262,7 +277,7 @@ export async function changeAdminPassword(current: string, next: string) {
   if (ui.busy || !token) return
   ui.busy = true
   try {
-    await call<void>('password', 'POST', { current_password: current, new_password: next })
+    await call<void>(ui.owner ? 'password' : 'device-password', 'POST', { current_password: current, new_password: next })
     clearLogin()
     notice('管理员密码已更改，请用新密码登录')
   } finally {
@@ -294,7 +309,11 @@ export async function save(
   ui.error = ''
   ++rev
   try {
-    const data = await call(path, method, body)
+    const data = await call<{initial_admin_password?: string}>(path, method, body)
+    if (data?.initial_admin_password && method === 'PATCH' && path.startsWith('devices/')) {
+      ui.initialPassword = data.initial_admin_password
+      ui.initialDevice = path.slice('devices/'.length)
+    }
     await refresh()
     if (token) {
       close()

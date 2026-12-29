@@ -461,5 +461,6 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 		"quick_setup": s.opt.Quick, "device_url": deviceURL,
 		"registration_password_required": st.registrationHash() != "",
 		"ttl_seconds":                    int64(s.opt.TTL.Seconds()),
+		"hub_update":                     s.hubUpdate(),
 	})
 }

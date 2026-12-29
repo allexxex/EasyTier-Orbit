@@ -5,12 +5,12 @@ from pathlib import Path
 import tempfile
 
 
-SHELL = r'''#!/bin/bash
-set -euo pipefail
+SHELL = r'''#!/bin/sh
+set -eu
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 unset CDPATH PYTHONHOME PYTHONPATH
-if [[ ! -x /usr/bin/python3 ]]; then echo '[Orbit] STOP missing_python3' >&2; exit 1; fi
+if [ ! -x /usr/bin/python3 ]; then echo '[Orbit] STOP missing_python3' >&2; exit 1; fi
 exec /usr/bin/python3 -IB - "$0" "$@" 3<&0 <<'ORBIT_BOOTSTRAP'
 '''
 

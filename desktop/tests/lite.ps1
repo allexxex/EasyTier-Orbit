@@ -58,7 +58,15 @@ function Get-OrbitEntryDigest([IO.Compression.ZipArchive]$Zip, [string]$Name) {
 $expected = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
 $files = @('easytier-orbit.exe','Import-Core.ps1','README.md','notices/THIRD-PARTY-NOTICES.zip',
     'notices/vue.txt','notices/lucide-vue.txt','notices/fontsource-variable-inter.txt',
-    'notices/tauri-api-MIT.txt','notices/tauri-api-APACHE.txt')
+    'notices/tauri-api-MIT.txt','notices/tauri-api-APACHE.txt',
+    'bundled-core/easytier-core.exe',
+    'bundled-core/wintun.dll',
+    'notices/EasyTier-2a1d058-source.tar.gz',
+    'notices/EasyTier-Bundled-README.txt',
+    'notices/EasyTier-Bundled-SHA256SUMS',
+    'notices/EasyTier-GPL-3.0.txt',
+    'notices/EasyTier-LGPL-3.0.txt',
+    'notices/EasyTier-Wintun-LICENSE.txt')
 $zip = [IO.Compression.ZipFile]::OpenRead($portable)
 try {
     if ($zip.Entries.Count -ne $files.Count) { throw 'Unexpected portable ZIP entries' }
@@ -112,4 +120,4 @@ foreach ($name in $expected.Keys) {
         throw "Missing or altered NSIS payload $name"
     }
 }
-Write-Output 'PASS exact Lite payload matches all nine portable files and both NSIS licenses'
+Write-Output 'PASS exact Lite payload matches all seventeen portable files and both NSIS licenses'

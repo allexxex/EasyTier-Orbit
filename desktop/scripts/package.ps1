@@ -21,8 +21,11 @@ try {
     $exe = 'src-tauri/target/orbit-portable/release/easytier-orbit.exe'
     $binary = Get-Item -LiteralPath $exe
     $bytes = [IO.File]::ReadAllBytes($binary.FullName)
-    if ([Text.Encoding]::UTF8.GetString($bytes).Contains('requireAdministrator')) {
-        throw 'The installed client is not portable. Rebuild without -Installer.'
+    $ascii = [Text.Encoding]::UTF8.GetString($bytes)
+    $wide = [Text.Encoding]::Unicode.GetString($bytes)
+    if (!$ascii.Contains('requireAdministrator')) { throw 'Portable client must request elevation for Windows TUN.' }
+    if ($ascii.Contains('EasyTierOrbit07Desktop') -or $wide.Contains('EasyTierOrbit07Desktop')) {
+        throw 'The installed service client is not portable. Rebuild without -Installer.'
     }
     $pe = [BitConverter]::ToInt32($bytes,60)
     if ($binary.VersionInfo.ProductVersion -ne $version -or [BitConverter]::ToInt32($bytes,$pe) -ne 0x4550 -or
@@ -57,6 +60,22 @@ try {
         'notices/fontsource-variable-inter.txt' = 'node_modules/@fontsource-variable/inter/LICENSE'
         'notices/tauri-api-MIT.txt' = 'node_modules/@tauri-apps/api/LICENSE_MIT'
         'notices/tauri-api-APACHE.txt' = 'node_modules/@tauri-apps/api/LICENSE_APACHE-2.0'
+    }
+    if (!$env:ORBIT_CORE_BUNDLE_DIR) { throw 'Set ORBIT_CORE_BUNDLE_DIR to the audited public preview bundle' }
+    $bundlePins = @{
+        'bundled-core/easytier-core.exe' = '5fe795afff7cca714dd34e853f218ae20bcd1c25cd41a047aaf74b9c32c42e09'
+        'bundled-core/wintun.dll' = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
+        'notices/EasyTier-2a1d058-source.tar.gz' = '10908a8a5095a19ef47f252a1aed036a252c7632422c4c7a49dbb96882ffaea6'
+        'notices/EasyTier-Bundled-README.txt' = '035403c9a3b966c4164b647af539c544902a972b1a698a97674734b746446ebd'
+        'notices/EasyTier-Bundled-SHA256SUMS' = 'bba2d30285580abc75c399b3624c106cbfbc473e12b3c4a137da3e29473262ca'
+        'notices/EasyTier-GPL-3.0.txt' = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
+        'notices/EasyTier-LGPL-3.0.txt' = 'e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118'
+        'notices/EasyTier-Wintun-LICENSE.txt' = '183adac21e7d96c508c8fd34d394b7b6708bc81564ad1bad61ab66143a008cd2'
+    }
+    foreach ($key in ($bundlePins.Keys | Sort-Object)) {
+        $path = Join-Path $env:ORBIT_CORE_BUNDLE_DIR $key
+        if ((Get-FileHash -LiteralPath $path).Hash -ne $bundlePins[$key]) { throw "Bundled file digest mismatch: $key" }
+        $files[$key] = $path
     }
     $memory = [IO.MemoryStream]::new()
     $zip = [IO.Compression.ZipArchive]::new($memory,[IO.Compression.ZipArchiveMode]::Create,$true)

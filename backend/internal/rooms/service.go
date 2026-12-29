@@ -59,7 +59,7 @@ type Service struct {
 	active             map[string]bool
 	wake               chan struct{}
 	authMu             sync.Mutex
-	sessions           map[string]time.Time
+	sessions           map[string]adminSession
 	limits             map[string]window
 	mesh               relayMesh
 	tickets            map[string]relayTicket // Guarded by mu, never stored on disk.
@@ -150,7 +150,7 @@ func New(o Options, signer Signer, web Monitor) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{opt: o, legacyPasswordHash: string(pwd), db: db, st: st, signer: signer, web: web, wake: make(chan struct{}, 1), sessions: map[string]time.Time{}, limits: map[string]window{}, status: map[string]string{}, active: map[string]bool{}}
+	s := &Service{opt: o, legacyPasswordHash: string(pwd), db: db, st: st, signer: signer, web: web, wake: make(chan struct{}, 1), sessions: map[string]adminSession{}, limits: map[string]window{}, status: map[string]string{}, active: map[string]bool{}}
 	if o.Quick {
 		s.mesh, s.tickets = mesh, make(map[string]relayTicket)
 	}
@@ -185,6 +185,18 @@ func (s *Service) update(fn func(state) ([]event, error)) error {
 	if err = s.persist(next, events); err != nil {
 		return err
 	}
+	// Persist first, then invalidate the affected administrator sessions.
+	// Lock order is mu -> authMu, shared with the credential-change path.
+	s.authMu.Lock()
+	for key, grant := range s.sessions {
+		if grant.DeviceID != "" {
+			d := next.Devices[grant.DeviceID]
+			if !d.Admin || d.Blocked || d.AdminHash != grant.Hash || d.MustChangeAdminPassword != grant.Restricted {
+				delete(s.sessions, key)
+			}
+		}
+	}
+	s.authMu.Unlock()
 	if invalidate {
 		clear(s.tickets)
 	}
@@ -223,6 +235,12 @@ func (st state) prepare(old state, now time.Time) {
 		cur, ok := st.Members[k]
 		if !ok {
 			st.revoke(prev)
+			// Revocation protects access but does not prove that a former client
+			// has actually removed its Windows TUN. Quarantine the subnet until
+			// a later, valid snapshot confirms this instance is gone.
+			if prev.PrivateKey != "" || prev.CredentialID != "" || prev.Stopping {
+				st.RetiredInstances[prev.InstanceID] = retiredInstance{prev.DeviceID, old.Rooms[prev.RoomID].Subnet}
+			}
 			changed[prev.DeviceID] = true
 			continue
 		}

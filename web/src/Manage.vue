@@ -371,7 +371,7 @@ const logs = computed(() =>
         </label>
         <small v-if="invalidDevice" class="danger" role="alert">{{ errors.invalid_device_url }}</small>
         <small v-else>
-          默认通过报到地址下发配置。需要固定入口时，填写设备的 HTTPS 外部地址，勿填管理地址。只影响新报到。
+          用 IP 直连时建议留空，配置会从报到的 IP 和端口下发。固定入口请填设备的 HTTPS 外部地址，勿填管理地址。只影响新报到。
         </small>
       </template>
       <p v-else>保存后只用于新房间。已有房间保持原来的中继地址和网段。</p>
@@ -468,6 +468,15 @@ const logs = computed(() =>
     <div class="stack">
       <CertificatePanel v-if="quick" />
       <AdminPassword v-if="quick" />
+      <section v-if="quick && ui.settings?.hub_update" class="panel pad stack">
+        <h2><Router />主控与 Web 自动更新</h2>
+        <p>当前版本 {{ ui.settings.hub_update.version }} · {{ ui.settings.hub_update.enabled ? '已开启' : '未开启' }} · {{ ui.settings.hub_update.channel === 'preview' ? '公开测试候选版' : '稳定版' }}</p>
+        <p v-if="ui.settings.hub_update.available">可用新版本 {{ ui.settings.hub_update.available }}</p>
+        <p v-if="ui.settings.hub_update.result === 'failed'" class="danger">上次更新未成功，请在服务器查看更新服务日志；原服务不应因下载失败而被停止。</p>
+        <small v-if="ui.settings.hub_update.checked_at">最近检查 {{ new Date(ui.settings.hub_update.checked_at * 1000).toLocaleString('zh-CN') }}</small>
+        <small>每日服务器本地 04:15 后检查。启用须在主控服务器以 root 执行以下命令；Web 不具备 root 安装权限。</small>
+        <code>python3 -IB /opt/et-orbit/current/orbitctl.py update-enable --apply</code>
+      </section>
       <section v-if="typeof registrationRequired === 'boolean'" class="panel pad stack">
         <div class="row">
           <h2>
@@ -567,6 +576,7 @@ const logs = computed(() =>
               role="switch"
               :aria-checked="d.admin"
               :aria-label="'管理权限 ' + label(d)"
+              :disabled="!ui.owner"
               class="toggle"
               @click="open('grant', '', d.id)"
             >

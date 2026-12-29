@@ -71,14 +71,34 @@ func (s *Service) insertDevice(d device, checked string) error {
 }
 func (s *Service) patchDevice(w http.ResponseWriter, req *http.Request) error {
 	var input struct {
-		Note    *string `json:"note"`
-		Admin   *bool   `json:"admin"`
-		Blocked *bool   `json:"blocked"`
+		Note               *string `json:"note"`
+		Admin              *bool   `json:"admin"`
+		Blocked            *bool   `json:"blocked"`
+		ResetAdminPassword bool    `json:"reset_admin_password"`
 	}
 	if err := parse(w, req, &input, true); err != nil {
 		return err
 	}
 	id := req.PathValue("did")
+	grant, ok := s.getAdminSession(digest(bearer(req)))
+	if !ok || grant.Restricted {
+		return unauthorized
+	}
+	// Only the server owner controls administrator credentials.
+	if grant.DeviceID != "" && (input.Admin != nil || input.ResetAdminPassword) {
+		return forbidden
+	}
+	var initial string
+	var createdHash string
+	if input.ResetAdminPassword || input.Admin != nil && *input.Admin {
+		initial = token(16)
+		hash, err := bcrypt.GenerateFromPassword([]byte(initial), bcrypt.DefaultCost)
+		if err != nil {
+			return err
+		}
+		createdHash = string(hash)
+	}
+	issued := false
 	err := s.update(func(st state) ([]event, error) {
 		d, ok := st.Devices[id]
 		if !ok {
@@ -91,6 +111,9 @@ func (s *Service) patchDevice(w http.ResponseWriter, req *http.Request) error {
 			d.Note = *input.Note
 		}
 		if input.Blocked != nil {
+			if grant.DeviceID != "" && d.Admin {
+				return nil, forbidden
+			}
 			d.Blocked = *input.Blocked
 		}
 		if input.Admin != nil {
@@ -98,6 +121,17 @@ func (s *Service) patchDevice(w http.ResponseWriter, req *http.Request) error {
 		}
 		if d.Blocked {
 			d.Admin = false
+		}
+		if input.ResetAdminPassword && !d.Admin {
+			return nil, bad("admin_not_assigned")
+		}
+		if !d.Admin {
+			d.AdminHash = ""
+			d.MustChangeAdminPassword = false
+		} else if createdHash != "" && (input.ResetAdminPassword || d.AdminHash == "") {
+			d.AdminHash = createdHash
+			d.MustChangeAdminPassword = true
+			issued = true
 		}
 		st.Devices[id] = d
 		for _, m := range st.Members {
@@ -117,7 +151,14 @@ func (s *Service) patchDevice(w http.ResponseWriter, req *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return write(w, 200, s.snapshot().Devices[id].Device)
+	result := s.snapshot().Devices[id]
+	if issued {
+		return write(w, 200, struct {
+			Device
+			Initial string `json:"initial_admin_password"`
+		}{result.Device, initial})
+	}
+	return write(w, 200, result.Device)
 }
 func (s *Service) join(w http.ResponseWriter, req *http.Request) error {
 	d, err := s.authenticate(req)
@@ -226,6 +267,9 @@ type edit struct {
 
 func (st state) newRoom() (room, error) {
 	taken := map[string]bool{}
+	for _, retired := range st.RetiredInstances {
+		taken[retired.Subnet] = true
+	}
 	for _, r := range st.Rooms {
 		taken[r.Subnet] = true
 		taken[r.Code] = true

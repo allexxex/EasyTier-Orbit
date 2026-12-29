@@ -314,7 +314,15 @@ async function confirm() {
         <h3><RadioTower />服务信息</h3>
         <dl>
           <div>
-            <dt>运行模式</dt>
+            <dt>主控版本</dt>
+              <dd>{{ settings.hub_update?.version || '—' }}</dd>
+            </div>
+            <div v-if="settings.hub_update">
+              <dt>主控自动更新</dt>
+              <dd>{{ settings.hub_update.enabled ? '已开启' : '未开启' }} · {{ settings.hub_update.channel === 'preview' ? '候选版' : '稳定版' }}</dd>
+            </div>
+            <div>
+              <dt>运行模式</dt>
             <dd>{{ settings.lab ? '隔离测试' : '常规' }}</dd>
           </div>
           <div>

@@ -29,13 +29,15 @@ const errors: Record<string, string> = {
 }
 const preference = 'orbit.core.auto'
 const lastCheck = 'orbit.core.checked'
+const autoApplyPreference = 'orbit.core.auto.apply'
 const interval = 24 * 60 * 60 * 1000
 const semver = /^\d{1,8}\.\d{1,8}\.\d{1,8}$/
 const hash = /^[a-f0-9]{64}$/i
 const explain = (error: unknown) => errors[reason(error)] || message(error)
 function newer(candidate: string, base: string) {
-  if (!semver.test(candidate) || !semver.test(base)) return false
-  const current = base.split('.').map(Number)
+  const currentBase = base.split('-')[0]
+  if (!semver.test(candidate) || !semver.test(currentBase)) return false
+  const current = currentBase.split('.').map(Number)
   for (const [i, part] of candidate.split('.').entries()) {
     const n = Number(part)
     if (n !== current[i]) return n > current[i]
@@ -60,6 +62,8 @@ export function useCore() {
   )
   const lastRollback = ref(false)
   const automatic = ref(false)
+  const autoApply = ref(false)
+  let lastAutoAttempt = ''
   const checking = ref(false)
   const catalog = ref<Release[]>()
   const catalogError = ref('')
@@ -170,24 +174,44 @@ export function useCore() {
     } finally {
       checking.value = false
     }
+    if (autoApply.value) void tryAutomatic()
+  }
+  async function tryAutomatic() {
+    const wanted = updateAvailable.value
+    if (!autoApply.value || readOnly || busy.value || preview.value || disposed || !wanted || !newer(wanted, '2.7.2') || active.value?.custom || state.value !== 'ready' || lastAutoAttempt === wanted) return
+    if (onDisk(wanted)) return // Existing, manually cached versions are never selected silently.
+    task.value = 'change'
+    lastAutoAttempt = wanted
+    try {
+      // Native code refuses a connected or connecting server both before and after download.
+      apply(await invoke<Status>('core_versions', { action: 'auto_download', id: wanted }))
+      error.value = ''
+    } catch (e) {
+      if (reason(e) === 'core_connected' || reason(e) === 'core_busy') { lastAutoAttempt = ''; return }
+      await recover(reason(e)); error.value = explain(e)
+    } finally { task.value = undefined }
   }
   function schedule() {
     if (timer !== undefined) window.clearTimeout(timer)
     if (!automatic.value || readOnly || disposed) return
     const age = Date.now() - checked.value
     const due = age >= interval || age < 0
-    if (due && !busy.value && !preview.value) void checkVersions()
+    if (due && !busy.value && !preview.value) { lastAutoAttempt = ''; void checkVersions() }
+    else if (autoApply.value && !busy.value) void tryAutomatic()
     const next = checked.value + interval - Date.now()
-    timer = window.setTimeout(schedule, next > 0 && next <= interval ? next : 60_000)
+    const delay = next > 0 && next <= interval ? next : 60_000
+    timer = window.setTimeout(schedule, autoApply.value ? Math.min(delay, 60_000) : delay)
   }
   function startChecks(installedEdition: boolean) {
     readOnly = installedEdition || demo
     automatic.value = false
+    autoApply.value = false
     if (!readOnly) {
       try {
         const saved = Number(localStorage.getItem(lastCheck))
         checked.value = Number.isSafeInteger(saved) && saved > 0 && saved <= Date.now() ? saved : 0
         automatic.value = localStorage.getItem(preference) === 'on'
+        autoApply.value = automatic.value && localStorage.getItem(autoApplyPreference) === 'on'
       } catch {
         /* No saved consent. */
       }
@@ -199,10 +223,20 @@ export function useCore() {
     try {
       localStorage.setItem(preference, automatic.value ? 'off' : 'on')
       automatic.value = !automatic.value
+      if (!automatic.value) { autoApply.value = false; localStorage.setItem(autoApplyPreference, 'off') }
       schedule()
     } catch {
       error.value = '无法保存自动检查偏好。'
     }
+  }
+  function toggleAutoApply() {
+    if (readOnly || busy.value) return
+    try {
+      const enable = !autoApply.value
+      localStorage.setItem(autoApplyPreference, enable ? 'on' : 'off')
+      if (enable) { localStorage.setItem(preference, 'on'); automatic.value = true; lastAutoAttempt = '' }
+      autoApply.value = enable; schedule()
+    } catch { error.value = '无法保存自动更新偏好。' }
   }
   onUnmounted(() => {
     disposed = true
@@ -242,7 +276,7 @@ export function useCore() {
     }
   }
   function canRemove(k: Kernel) {
-    return k.id !== 'builtin' && k.id !== inventory.value?.active && k.id !== inventory.value?.previous
+    return k.id !== 'builtin' && k.id !== 'bundled' && k.id !== inventory.value?.active && k.id !== inventory.value?.previous
   }
   // A retained index entry does not establish that its files still verify.
   const needsRepair = computed(() => state.value === 'invalid' && !active.value)
@@ -293,6 +327,8 @@ export function useCore() {
     automatic,
     startChecks,
     toggleAuto,
+    autoApply,
+    toggleAutoApply,
     preview,
     pickCustom,
     cancelPreview,

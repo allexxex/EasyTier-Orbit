@@ -23,6 +23,7 @@ export type Device = {
   note: string
   platform: string
   admin: boolean
+  admin_credential_state?: string
   blocked: boolean
   last_seen: string | null
   created_at: string
@@ -73,6 +74,7 @@ export type RelayObservation = {
   maintenance: boolean
 }
 export type Settings = {
+  hub_update?: { version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number }
   quick_setup?: boolean
   device_url?: string
   registration_password_required: boolean
@@ -128,6 +130,7 @@ export const memberStates: Record<string, string> = {
   offline: '离线',
   disabled: '已关闭',
   ip_mismatch: 'IP 异常',
+  ip_unassigned: '等待虚拟地址',
 }
 export const roomState = (r: Room) =>
   r.deleting
@@ -176,6 +179,8 @@ export function validRegistrationPassword(value: string) {
 }
 export const errors: Record<string, string> = {
   unauthorized: '管理员密码不正确',
+  admin_password_change_required: '首次登录必须修改初始密码。',
+  admin_not_assigned: '设备尚未被设为管理员。',
   invalid_admin_password: '新密码应为 12 到 72 个 UTF-8 字节，不能全为空格或与当前密码相同。',
   wrong_current_password: '当前管理员密码不正确，请重新输入。',
   forbidden: '无权执行此操作，请检查设备权限和房间状态',

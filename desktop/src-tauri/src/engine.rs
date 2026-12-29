@@ -1,5 +1,7 @@
 //! One job per config-managed EasyTier process. During a mode switch the
 //! desktop and service briefly hold the same job. A PID alone never identifies a core.
+mod bridge;
+pub(crate) use bridge::{run_ip_gateway, valid_pinned_config};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
@@ -10,7 +12,7 @@ use std::{
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        io::{AsRawHandle, AsRawSocket, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
     ptr::{null, null_mut},
@@ -44,8 +46,8 @@ use windows_sys::Win32::{
             InitializeProcThreadAttributeList, OpenProcess, QueryFullProcessImageNameW,
             UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
             CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-            STARTUPINFOEXW,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTUPINFOEXW,
         },
     },
 };
@@ -80,6 +82,7 @@ struct Session {
     identity: [u8; 32],
     lease: String,
     process: Option<OwnedHandle>,
+    gateway: Option<OwnedHandle>,
     job: Option<OwnedHandle>,
     _pinned: Vec<File>,
     _workspace: Workspace,
@@ -197,6 +200,7 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     pub fn ensure(
         &mut self,
         runtime: &Path,
@@ -205,11 +209,37 @@ impl Engine {
         config_server: &str,
         lease: &str,
     ) -> Result<(), String> {
-        let identity = fingerprint(device_id, hostname, config_server)?;
+        self.ensure_config(runtime, device_id, hostname, config_server, lease, None)
+    }
+
+    pub(super) fn ensure_config(
+        &mut self,
+        runtime: &Path,
+        device_id: &str,
+        hostname: &str,
+        config_server: &str,
+        lease: &str,
+        pin: Option<&str>,
+    ) -> Result<(), String> {
+        // Do not report a successfully spawned core when Windows cannot create its TUN.
+        #[cfg(not(test))]
+        if crate::inspection::elevated() != Some(true) {
+            self.stop();
+            return Err("core_admin_required".into());
+        }
+        let mut identity = fingerprint(device_id, hostname, config_server)?;
+        if let Some(pin) = pin {
+            identity = Sha256::new()
+                .chain_update(identity)
+                .chain_update(pin)
+                .finalize()
+                .into();
+        }
         if let Some(session) = &self.active {
             if session.identity == identity
                 && session.lease == lease
                 && session.process.as_ref().is_some_and(alive)
+                && session.gateway.as_ref().is_none_or(alive)
             {
                 return Ok(());
             }
@@ -233,7 +263,14 @@ impl Engine {
             .map_err(|_| INTEGRITY)?;
         let id = image.id.clone();
         let launch = |this: &mut Self, image| {
-            this.launch(image, identity, device_id, hostname, config_server, lease)
+            this.launch(
+                image,
+                identity,
+                device_id,
+                hostname,
+                (config_server, pin),
+                lease,
+            )
         };
         match launch(self, image) {
             Err(e) if e == START && lease.is_empty() => {
@@ -252,7 +289,7 @@ impl Engine {
         identity: [u8; 32],
         device_id: &str,
         hostname: &str,
-        config_server: &str,
+        (config_server, pin): (&str, Option<&str>),
         lease: &str,
     ) -> Result<(), String> {
         let runtime = &image.path;
@@ -264,6 +301,7 @@ impl Engine {
             identity,
             lease: lease.to_owned(),
             process: None,
+            gateway: None,
             job: Some(job),
             _pinned: image.locks,
             _workspace: workspace,
@@ -271,17 +309,40 @@ impl Engine {
         let job = session.job.as_ref().ok_or(START)?;
         if existing {
             session.process = Some(attached_core(job, &runtime.join(CORE)).ok_or(START)?);
+            if pin.is_some() {
+                let exe = std::env::current_exe().map_err(|_| START)?;
+                session.gateway = Some(attached_core(job, &exe).ok_or(START)?);
+            }
             self.active = Some(session);
             return Ok(());
         }
         let workspace = &session._workspace;
+        // Both processes and the exclusively bound socket belong to this job,
+        // so an SCM handover cannot strand a live core without its gateway.
+        let listener;
+        let local;
+        let (config_server, socket) = if let Some(pin) = pin {
+            listener = bridge::listener().map_err(|_| bridge::ERROR)?;
+            local = bridge::local_url(&listener, config_server)?;
+            session.gateway = Some(bridge::launch(
+                &listener,
+                config_server,
+                pin,
+                &workspace.0,
+                job,
+            )?);
+            (local.as_str(), Some(&listener))
+        } else {
+            (config_server, None)
+        };
         let mut environment = child_environment(device_id, hostname, config_server, &workspace.0)?;
         let launched = spawn(
             &runtime.join(CORE),
             &workspace.0,
             &mut environment,
             job,
-            false,
+            Process::Core,
+            socket,
         );
         environment.fill(0);
         let process = launched.map_err(|_| START)?;
@@ -290,6 +351,9 @@ impl Engine {
         // SAFETY: the session owns the newly created process handle.
         if unsafe { WaitForSingleObject(process.as_raw_handle(), 100) } != WAIT_TIMEOUT {
             return Err(START.into());
+        }
+        if session.gateway.as_ref().is_some_and(|h| !alive(h)) {
+            return Err(bridge::ERROR.into());
         }
         session.process = Some(process);
         self.active = Some(session);
@@ -309,7 +373,7 @@ fn fingerprint(id: &str, name: &str, config: &str) -> Result<[u8; 32], String> {
     Ok(hash.finalize().into())
 }
 
-pub(crate) fn verify_pins(runtime: &Path, pins: &[(&str, &str); 3]) -> io::Result<Vec<File>> {
+pub(crate) fn verify_pins(runtime: &Path, pins: &[(&str, &str)]) -> io::Result<Vec<File>> {
     if !runtime.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -588,8 +652,15 @@ pub(crate) fn probe_version(dir: &Path) -> Result<(), String> {
         environment.push(0);
     }
     environment.push(0);
-    let process =
-        spawn(&dir.join(CORE), &workspace.0, &mut environment, &job, true).map_err(|_| START)?;
+    let process = spawn(
+        &dir.join(CORE),
+        &workspace.0,
+        &mut environment,
+        &job,
+        Process::Version,
+        None,
+    )
+    .map_err(|_| START)?;
     let mut code = 1;
     // The owned process and job stay live for the entire bounded probe.
     if unsafe { WaitForSingleObject(process.as_raw_handle(), 8000) } != 0
@@ -601,12 +672,21 @@ pub(crate) fn probe_version(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+enum Process {
+    Core,
+    Version,
+    Gateway,
+    #[cfg(test)]
+    LoopbackTest,
+}
+
 fn spawn(
     exe: &Path,
     workspace: &Path,
     environment: &mut [u16],
     job: &OwnedHandle,
-    version_only: bool,
+    kind: Process,
+    socket: Option<&TcpListener>,
 ) -> io::Result<OwnedHandle> {
     // Session-zero cores have a system default DACL. A returning elevated
     // desktop only needs limited image queries and waits on the process.
@@ -622,18 +702,26 @@ fn spawn(
     };
     let image = wide(exe.as_os_str());
     let cwd = wide(workspace.as_os_str());
-    let rpc = if version_only {
-        None
-    } else {
+    let rpc = if matches!(kind, Process::Core) {
         Some(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)
+    } else {
+        None
     };
     let args = if let Some(rpc) = &rpc {
         format!(
             "{CORE} --rpc-portal {} --file-log-level off --console-log-level off",
             rpc.local_addr()?
         )
+    } else if matches!(kind, Process::Gateway) {
+        "easytier-orbit.exe --ip-gateway".to_string()
     } else {
         format!("{CORE} --version")
+    };
+    #[cfg(test)]
+    let args = if matches!(kind, Process::LoopbackTest) {
+        format!("{CORE} --no-tun --no-listener --rpc-portal 127.0.0.1:0 --disable-p2p --disable-ipv6 --disable-upnp --disable-udp-hole-punching --disable-tcp-hole-punching --stun-servers --stun-servers-v6 --file-log-level off --console-log-level off")
+    } else {
+        args
     };
     let mut line = wide(OsStr::new(&args));
     let mut startup = STARTUPINFOEXW::default();
@@ -641,17 +729,19 @@ fn spawn(
     let mut child = PROCESS_INFORMATION::default();
     let mut bytes = 0;
     let raw = job.as_raw_handle();
+    let inherited = socket.map(|s| s.as_raw_socket() as HANDLE);
+    let count = if inherited.is_some() { 2 } else { 1 };
     // SAFETY: the first call queries the buffer size. A pointer-aligned
     // backing allocation, job handle array and all UTF-16 buffers remain live
     // until CreateProcessW returns and the attribute list is destroyed.
     unsafe {
-        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
+        InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes);
         if bytes == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
         let list = storage.as_mut_ptr().cast();
-        if InitializeProcThreadAttributeList(list, 1, 0, &mut bytes) == 0 {
+        if InitializeProcThreadAttributeList(list, count, 0, &mut bytes) == 0 {
             return Err(io::Error::last_os_error());
         }
         startup.lpAttributeList = list;
@@ -666,14 +756,27 @@ fn spawn(
             null_mut(),
             null(),
         );
-        let created = assigned != 0 && {
+        // Restrict inheritance to the single WS socket. Never let a child
+        // keep the job itself alive, inherit another listener or see stdio.
+        let restricted = inherited.as_ref().is_none_or(|handle| {
+            UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                (handle as *const HANDLE).cast(),
+                size_of::<HANDLE>(),
+                null_mut(),
+                null(),
+            ) != 0
+        });
+        let created = assigned != 0 && restricted && {
             drop(rpc);
             CreateProcessW(
                 image.as_ptr(),
                 line.as_mut_ptr(),
                 access.as_ref().map_or(null(), |a| &a.0),
                 null(),
-                0,
+                i32::from(inherited.is_some()),
                 CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                 environment.as_ptr().cast(),
                 cwd.as_ptr(),

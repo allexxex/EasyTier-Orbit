@@ -51,6 +51,13 @@ func bearer(r *http.Request) string {
 	return value
 }
 
+type adminSession struct {
+	Until      time.Time
+	DeviceID   string // Empty is the server owner / recovery account.
+	Hash       string
+	Restricted bool
+}
+
 type window struct {
 	count int
 	reset time.Time
@@ -99,52 +106,101 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	var input struct {
 		Password string `json:"password"`
+		DeviceID string `json:"device_id"`
 	}
 	if err := parse(w, r, &input, true); err != nil {
 		return err
 	}
+	if len(input.Password) > 72 {
+		return unauthorized
+	}
 	checked := s.adminHash()
-	if len(input.Password) > 72 || bcrypt.CompareHashAndPassword([]byte(checked), []byte(input.Password)) != nil {
+	var d device
+	if input.DeviceID != "" {
+		d = s.snapshot().Devices[input.DeviceID]
+		if d.AdminHash != "" {
+			checked = d.AdminHash
+		}
+	}
+	valid := bcrypt.CompareHashAndPassword([]byte(checked), []byte(input.Password)) == nil
+	if !valid || input.DeviceID != "" && (!d.Admin || d.Blocked || d.AdminHash == "") {
 		return unauthorized
 	}
 	secret := token(32)
 	until := time.Now().Add(8 * time.Hour)
-	if !s.commitLogin(checked, digest(secret), until) {
+	grant := adminSession{Until: until, DeviceID: input.DeviceID, Hash: checked, Restricted: d.MustChangeAdminPassword}
+	if !s.commitAdminLogin(grant, digest(secret)) {
 		return unauthorized
 	}
-	return write(w, 200, map[string]any{"token": secret, "expires_at": until.UTC()})
+	return write(w, 200, object{"token": secret, "expires_at": until.UTC(), "must_change_password": grant.Restricted, "owner": grant.DeviceID == ""})
 }
-
 func (s *Service) commitLogin(checked, session string, until time.Time) bool {
+	return s.commitAdminLogin(adminSession{Until: until, Hash: checked}, session)
+}
+func (s *Service) commitAdminLogin(grant adminSession, session string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.opt.Quick && s.st.Settings[defaultsKey].AdminHash != checked {
-		return false
+	if grant.DeviceID == "" {
+		if s.opt.Quick && s.st.Settings[defaultsKey].AdminHash != grant.Hash || !s.opt.Quick && s.legacyPasswordHash != grant.Hash {
+			return false
+		}
+	} else {
+		d := s.st.Devices[grant.DeviceID]
+		if d.Blocked || !d.Admin || d.AdminHash == "" || d.AdminHash != grant.Hash || d.MustChangeAdminPassword != grant.Restricted {
+			return false
+		}
 	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	for k, v := range s.sessions {
-		if v.Before(time.Now()) {
+		if !time.Now().Before(v.Until) {
 			delete(s.sessions, k)
 		}
 	}
-	s.sessions[session] = until
+	if len(s.sessions) >= 4096 {
+		return false
+	}
+	s.sessions[session] = grant
 	return true
 }
-
-func (s *Service) sessionActive(session string) bool {
+func (s *Service) getAdminSession(session string) (adminSession, bool) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	return time.Now().Before(s.sessions[session])
+	g, ok := s.sessions[session]
+	return g, ok && time.Now().Before(g.Until)
+}
+func (s *Service) sessionActive(session string) bool {
+	grant, ok := s.getAdminSession(session)
+	return ok && !grant.Restricted
 }
 func (s *Service) admin(h handler) http.HandlerFunc {
 	return respond(func(w http.ResponseWriter, r *http.Request) error {
-		if !s.sessionActive(digest(bearer(r))) {
+		grant, ok := s.getAdminSession(digest(bearer(r)))
+		if !ok {
+			return unauthorized
+		}
+		if grant.Restricted {
+			return &problem{403, "admin_password_change_required"}
+		}
+		return h(w, r)
+	})
+}
+func (s *Service) adminCredential(h handler) http.HandlerFunc {
+	return respond(func(w http.ResponseWriter, r *http.Request) error {
+		if _, ok := s.getAdminSession(digest(bearer(r))); !ok {
 			return unauthorized
 		}
 		return h(w, r)
 	})
 }
+func (s *Service) adminIdentity(w http.ResponseWriter, r *http.Request) error {
+	g, ok := s.getAdminSession(digest(bearer(r)))
+	if !ok {
+		return unauthorized
+	}
+	return write(w, 200, object{"must_change_password": g.Restricted, "owner": g.DeviceID == ""})
+}
+
 func (s *Service) authenticate(r *http.Request) (device, error) {
 	t := bearer(r)
 	if t == "" {
@@ -192,13 +248,15 @@ func (s *Service) DeviceAPI() http.Handler {
 func (s *Service) AdminAPI() http.Handler {
 	mux := s.apiMux("admin")
 	if s.opt.Quick {
-		mux.HandleFunc("POST /api/admin/password", s.admin(s.changeAdminPassword))
+		mux.HandleFunc("POST /api/admin/password", s.adminCredential(s.changeAdminPassword))
 		mux.HandleFunc("POST /api/admin/relay-profile", s.admin(s.exportRelay))
 		mux.HandleFunc("POST /api/admin/relay-code", s.admin(s.issueRelayCode))
 		s.certificateAPI(mux)
 	}
 	mux.HandleFunc("POST /api/admin/login", respond(s.login))
-	mux.HandleFunc("POST /api/admin/logout", s.admin(func(w http.ResponseWriter, r *http.Request) error {
+	mux.HandleFunc("GET /api/admin/session", s.adminCredential(s.adminIdentity))
+	mux.HandleFunc("POST /api/admin/device-password", s.adminCredential(s.changeDeviceAdminPassword))
+	mux.HandleFunc("POST /api/admin/logout", s.adminCredential(func(w http.ResponseWriter, r *http.Request) error {
 		s.authMu.Lock()
 		delete(s.sessions, digest(bearer(r)))
 		s.authMu.Unlock()

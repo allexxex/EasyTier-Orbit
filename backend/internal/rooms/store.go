@@ -65,8 +65,10 @@ type Device struct {
 }
 type device struct {
 	Device
-	AccessHash, WebHash string
-	Revision            uint64
+	AccessHash, WebHash     string
+	AdminHash               string `json:",omitempty"`
+	MustChangeAdminPassword bool   `json:",omitempty"`
+	Revision                uint64
 }
 type Membership struct {
 	RoomID     string `json:"room_id"`
@@ -87,18 +89,23 @@ type member struct {
 type revocation struct {
 	RoomID, DeviceID, IP string
 }
+type retiredInstance struct {
+	DeviceID, Subnet string
+}
+
 type state struct {
-	Rooms    map[string]room
-	Devices  map[string]device
-	Members  map[string]member
-	Revokes  map[string]revocation
-	Retired  map[string]bool
-	Settings map[string]roomDefaults
+	Rooms            map[string]room
+	Devices          map[string]device
+	Members          map[string]member
+	Revokes          map[string]revocation
+	Retired          map[string]bool
+	RetiredInstances map[string]retiredInstance
+	Settings         map[string]roomDefaults
 }
 
 func (s state) clone() state {
 	// Entries are immutable. Replacements allocate new slices for rules and services.
-	return state{maps.Clone(s.Rooms), maps.Clone(s.Devices), maps.Clone(s.Members), maps.Clone(s.Revokes), maps.Clone(s.Retired), maps.Clone(s.Settings)}
+	return state{maps.Clone(s.Rooms), maps.Clone(s.Devices), maps.Clone(s.Members), maps.Clone(s.Revokes), maps.Clone(s.Retired), maps.Clone(s.RetiredInstances), maps.Clone(s.Settings)}
 }
 
 type Audit struct {
@@ -116,6 +123,7 @@ CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, data TEXT NOT NULL CHECK
 CREATE TABLE IF NOT EXISTS memberships(id TEXT PRIMARY KEY, data TEXT NOT NULL CHECK(json_valid(data)));
 CREATE TABLE IF NOT EXISTS revocations(id TEXT PRIMARY KEY, data TEXT NOT NULL CHECK(json_valid(data)));
 CREATE TABLE IF NOT EXISTS retired_networks(id TEXT PRIMARY KEY, data TEXT NOT NULL CHECK(json_valid(data)));
+CREATE TABLE IF NOT EXISTS retired_instances(id TEXT PRIMARY KEY, data TEXT NOT NULL CHECK(json_valid(data)));
 CREATE TABLE IF NOT EXISTS settings(id TEXT PRIMARY KEY, data TEXT NOT NULL CHECK(json_valid(data)));
 CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS network_name ON rooms(json_extract(data,'$.network_name'));
@@ -123,7 +131,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS room_code ON rooms(json_extract(data,'$.room_c
 CREATE UNIQUE INDEX IF NOT EXISTS subnet ON rooms(json_extract(data,'$.subnet'));
 CREATE UNIQUE INDEX IF NOT EXISTS instance_id ON memberships(json_extract(data,'$.instance_id'));
 CREATE UNIQUE INDEX IF NOT EXISTS room_ip ON memberships(json_extract(data,'$.room_id'),json_extract(data,'$.virtual_ip'));
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 `
 
 func openStore(dir string) (*sql.DB, state, error) {
@@ -156,7 +164,7 @@ func openStore(dir string) (*sql.DB, state, error) {
 	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return nil, s, err
 	}
-	if version > 2 {
+	if version > 3 {
 		return nil, s, errors.New("database from newer et-rooms version")
 	}
 	if _, err = db.Exec(schema); err != nil {
@@ -175,6 +183,9 @@ func openStore(dir string) (*sql.DB, state, error) {
 		return nil, s, err
 	}
 	if s.Retired, err = load[bool](db, "retired_networks"); err != nil {
+		return nil, s, err
+	}
+	if s.RetiredInstances, err = load[retiredInstance](db, "retired_instances"); err != nil {
 		return nil, s, err
 	}
 	if s.Settings, err = load[roomDefaults](db, "settings"); err != nil {
@@ -245,6 +256,9 @@ func (s *Service) persist(next state, events []event) error {
 		return err
 	}
 	if err = syncTable(tx, "retired_networks", s.st.Retired, next.Retired); err != nil {
+		return err
+	}
+	if err = syncTable(tx, "retired_instances", s.st.RetiredInstances, next.RetiredInstances); err != nil {
 		return err
 	}
 	if err = syncTable(tx, "settings", s.st.Settings, next.Settings); err != nil {

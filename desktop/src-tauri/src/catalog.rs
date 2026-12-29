@@ -2,10 +2,14 @@
 //! server-side snapshot. No download URL, digest or archive path comes from IPC.
 use flate2::{Crc, Decompress, FlushDecompress, Status};
 use reqwest::{header, redirect::Policy, Client, StatusCode, Url};
+use ring::signature::{UnparsedPublicKey, ED25519};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 const API: &str = "https://api.github.com/repos/EasyTier/EasyTier/releases?per_page=20";
 const BASE: &str = "https://github.com/EasyTier/EasyTier/releases/download/";
@@ -159,7 +163,7 @@ async fn get(url: &str, exact_size: Option<usize>) -> Result<Vec<u8>> {
         .map_err(|_| NETWORK)?;
     // GitHub's asset URL can redirect once, only into this repository's CDN
     // namespace. The catalog endpoint must never redirect.
-    if exact_size.is_some() && response.status().is_redirection() {
+    if exact_size.is_some() && url.starts_with(BASE) && response.status().is_redirection() {
         let location = response
             .headers()
             .get(header::LOCATION)
@@ -197,7 +201,132 @@ async fn get(url: &str, exact_size: Option<usize>) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedFeed {
+    payload: String,
+    signature: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MirrorPayload {
+    product: String,
+    expires: u64,
+    releases: Vec<MirrorRelease>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MirrorRelease {
+    version: String,
+    digest: String,
+    size: u64,
+}
+struct Mirror {
+    feed: Url,
+    key: [u8; 32],
+}
+fn hex_bytes<const N: usize>(s: &str) -> Result<[u8; N]> {
+    if s.len() != N * 2
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(INVALID.into());
+    }
+    let mut out = [0; N];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|_| INVALID)?;
+    }
+    Ok(out)
+}
+impl Mirror {
+    fn new(raw: &str, key: &str) -> Result<Self> {
+        let url = Url::parse(raw).map_err(|_| INVALID)?;
+        if url.as_str() != raw
+            || url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.path().ends_with("/latest.json")
+        {
+            return Err(INVALID.into());
+        }
+        Ok(Self {
+            feed: url,
+            key: hex_bytes(key)?,
+        })
+    }
+    fn configured() -> Result<Option<Self>> {
+        match (
+            option_env!("ORBIT_CORE_FEED"),
+            option_env!("ORBIT_CORE_KEY"),
+        ) {
+            (None, None) => Ok(None),
+            (Some(raw), Some(key)) => Self::new(raw, key).map(Some),
+            _ => Err(INVALID.into()),
+        }
+    }
+    fn verify(&self, data: &[u8], now: u64) -> Result<Vec<Release>> {
+        if data.len() > 65536 {
+            return Err(INVALID.into());
+        }
+        let signed: SignedFeed = serde_json::from_slice(data).map_err(|_| INVALID)?;
+        let sig = hex_bytes::<64>(&signed.signature)?;
+        UnparsedPublicKey::new(&ED25519, self.key)
+            .verify(signed.payload.as_bytes(), &sig)
+            .map_err(|_| INVALID)?;
+        let p: MirrorPayload = serde_json::from_str(&signed.payload).map_err(|_| INVALID)?;
+        if p.product != "easytier-orbit-core-windows-x64"
+            || p.expires <= now
+            || p.expires - now > 31 * 86400
+            || p.releases.len() > 32
+        {
+            return Err(INVALID.into());
+        }
+        let mut results = BTreeMap::new();
+        for r in p.releases {
+            let v = stable(&r.version).ok_or(INVALID)?;
+            if !crate::versions::no_packet_version(&r.version) {
+                return Err(INVALID.into());
+            }
+            let release = Release {
+                version: r.version,
+                digest: r.digest,
+                size: r.size,
+                compatible: true,
+            };
+            if !valid_asset(&release) || results.insert(v, release).is_some() {
+                return Err(INVALID.into());
+            }
+        }
+        Ok(results.into_values().rev().collect())
+    }
+    fn asset(&self, version: &str) -> Result<Url> {
+        self.feed
+            .join(&filename(version))
+            .map_err(|_| INVALID.into())
+    }
+    async fn list(&self) -> Result<Vec<Release>> {
+        let bytes = tokio::time::timeout(Duration::from_secs(35), get(self.feed.as_str(), None))
+            .await
+            .map_err(|_| NETWORK)??;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| INVALID)?
+            .as_secs();
+        self.verify(&bytes, now)
+    }
+}
 pub async fn fetch() -> Result<Vec<Release>> {
+    if let Some(mirror) = Mirror::configured()? {
+        match mirror.list().await {
+            Ok(r) => return Ok(r),
+            Err(e) if e == NETWORK => {}
+            Err(e) => return Err(e),
+        }
+    }
     let data = tokio::time::timeout(Duration::from_secs(35), get(API, None))
         .await
         .map_err(|_| NETWORK)??;
@@ -214,12 +343,31 @@ fn check_choice(r: &Release) -> Result<()> {
 pub async fn download(release: &Release) -> Result<[Vec<u8>; 3]> {
     check_choice(release)?;
     let release = release.clone();
-    let bytes = tokio::time::timeout(
-        Duration::from_secs(150),
-        get(&asset_url(&release.version), Some(release.size as usize)),
-    )
-    .await
-    .map_err(|_| NETWORK)??;
+    let mut cached = None;
+    if crate::versions::no_packet_version(&release.version) {
+        if let Some(mirror) = Mirror::configured()? {
+            let url = mirror.asset(&release.version)?;
+            match tokio::time::timeout(
+                Duration::from_secs(150),
+                get(url.as_str(), Some(release.size as usize)),
+            )
+            .await
+            {
+                Ok(Ok(data)) => cached = Some(data),
+                Ok(Err(e)) if e != NETWORK => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    let bytes = match cached {
+        Some(data) => data,
+        None => tokio::time::timeout(
+            Duration::from_secs(150),
+            get(&asset_url(&release.version), Some(release.size as usize)),
+        )
+        .await
+        .map_err(|_| NETWORK)??,
+    };
     tokio::task::spawn_blocking(move || unpack(&bytes, &release))
         .await
         .map_err(|_| INVALID)?
@@ -346,7 +494,12 @@ pub(crate) fn unpack(bytes: &[u8], release: &Release) -> Result<[Vec<u8>; 3]> {
         }
         out[i] = decode(packed, h, i)?;
     }
-    if !directory.is_empty() || !local.is_empty() || out.iter().any(Vec::is_empty) {
+    if !directory.is_empty()
+        || !local.is_empty()
+        || out[0].is_empty()
+        || out[2].is_empty()
+        || (out[1].is_empty() && !crate::versions::no_packet_version(&release.version))
+    {
         return Err(INVALID.into());
     }
     Ok(out)
@@ -357,6 +510,54 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{fs, io::Write, path::PathBuf};
+
+    #[test]
+    fn signed_mirror_requires_correct_signature_and_fresh_stable_metadata() {
+        use ring::{
+            rand::SystemRandom,
+            signature::{Ed25519KeyPair, KeyPair},
+        };
+        fn hex(bytes: &[u8]) -> String {
+            bytes
+                .iter()
+                .map(|b| format!("{:02x}", b))
+                .collect::<Vec<_>>()
+                .join("")
+        }
+        let rng = SystemRandom::new();
+        let key = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
+        let pubkey = hex(key.public_key().as_ref());
+        let feed = Mirror::new("https://example.com/core/latest.json", &pubkey).unwrap();
+        assert!(Mirror::new("http://example.com/core/latest.json", &pubkey).is_err());
+        assert!(Mirror::new("https://example.com/core/latest.json?other=true", &pubkey).is_err());
+        let signed = |payload: serde_json::Value| {
+            let payload = payload.to_string();
+            let signature = hex(key.sign(payload.as_bytes()).as_ref());
+            serde_json::to_vec(&json!({"payload":payload,"signature":signature})).unwrap()
+        };
+        let now = 1000;
+        let payload = json!({"product":"easytier-orbit-core-windows-x64","expires":now+1000,
+            "releases":[{"version":"2.7.3","digest":"a".repeat(64),"size":4096}]});
+        let data = signed(payload.clone());
+        assert_eq!(feed.verify(&data, now).unwrap()[0].version, "2.7.3");
+        assert_eq!(
+            feed.asset("2.7.3").unwrap().as_str(),
+            "https://example.com/core/easytier-windows-x86_64-v2.7.3.zip"
+        );
+        assert!(feed.verify(&data, now + 1000).is_err());
+        let mut tampered: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        tampered["payload"] = json!(payload.to_string().replace("4096", "4097"));
+        assert!(feed
+            .verify(&serde_json::to_vec(&tampered).unwrap(), now)
+            .is_err());
+        let mut old = payload.clone();
+        old["releases"][0]["version"] = json!("2.7.2");
+        assert!(feed.verify(&signed(old), now).is_err());
+        let mut future = payload.clone();
+        future["expires"] = json!(now + 32 * 86400);
+        assert!(feed.verify(&signed(future), now).is_err());
+    }
 
     fn row(v: &str) -> serde_json::Value {
         json!({"tag_name":format!("v{v}"),"draft":false,"prerelease":false,

@@ -51,7 +51,7 @@ import {
   on,
   lock,
   request,
-  origin,
+  ipOrigin,
   reason,
   message,
   copy,
@@ -61,6 +61,7 @@ import {
 } from './api'
 
 import ServerList from './ServerList.vue'
+import CertificatePanel from './CertificatePanel.vue'
 import HealthPanel from './HealthPanel.vue'
 import CorePanel from './CorePanel.vue'
 import { useCore } from './core'
@@ -71,7 +72,7 @@ import { health, fault, statuses as healthLabels, version } from './health'
 import { useUpdates } from './updates'
 import Console from './admin/Console.vue'
 import { profiles, server, title, connected, reset, type Server, type Profile } from './servers'
-type Dialog = 'profile' | 'remove' | 'servers' | 'join' | 'settings' | 'members' | 'admin' | 'help' | 'health' | 'updates' | 'core' | 'invite' | ''
+type Dialog = 'profile' | 'remove' | 'servers' | 'join' | 'settings' | 'members' | 'admin' | 'help' | 'health' | 'updates' | 'core' | 'invite' | 'verify' | 'certificate' | ''
 const exampleInfo =
   import.meta.env.MODE === 'showcase'
     ? {
@@ -121,6 +122,9 @@ const error = computed({
   },
 })
 const admin = ref(false)
+const consolePanel = ref<InstanceType<typeof Console>>()
+const inspectingAdmin = ref(false)
+const ipAddress = computed(() => ipOrigin(address.value))
 const draft = reactive<Profile>({ name: '', device: '', admin: '' })
 const editing = ref<Server>()
 const saving = ref(false)
@@ -176,6 +180,7 @@ const statuses: Record<string, string> = {
   starting: '准备中',
   unknown: '同步中',
   ip_mismatch: '地址异常',
+  ip_unassigned: '等待虚拟地址',
   issuing: '正在授权',
   stopping: '断开中',
   disabled: '已关闭',
@@ -245,6 +250,7 @@ function edit() {
 }
 function close() {
   inviteInput.value = ''
+  if (dialog.value === 'certificate' || dialog.value === 'verify') saving.value = false
   if (dialog.value === 'core' && !core.needed) {
     for (const s of new Set([...servers, active.value])) {
       if (s.fault === 'core' && [message('core_missing'), message('core_integrity')].includes(s.error)) {
@@ -353,6 +359,31 @@ function toggleAdmin() {
     admin.value = true
   }
 }
+function reviewCertificate(base: string, management: boolean, verify = false) {
+  if (!base || saving.value || busy.value) return
+  inspectingAdmin.value = management
+  void open(verify ? 'verify' : 'certificate', base)
+}
+function trusted() {
+  const endpoint = selected.value
+  close()
+  if (inspectingAdmin.value) {
+    if (active.value.admin === endpoint) consolePanel.value?.checked()
+  } else if (!admin.value && ipAddress.value === endpoint) void apply('register')
+}
+function forgotten() {
+  const endpoint = selected.value
+  close()
+  if (inspectingAdmin.value) {
+    if (active.value.admin === endpoint) consolePanel.value?.revoked()
+  } else {
+    for (const s of new Set([...servers, active.value])) {
+      if ((s.device || ipOrigin(s.address)) === endpoint) reset(s)
+    }
+    save()
+  }
+  notify('已移除此地址的证书信任')
+}
 async function saveProfile() {
   if (saving.value || editing.value?.pending) return
   const s = editing.value
@@ -450,6 +481,11 @@ function accept(s: Server, next: Snapshot) {
     close()
 }
 const permanent = [
+  'certificate_untrusted',
+  'certificate_changed',
+  'certificate_expired',
+  'certificate_storage',
+  'config_origin_mismatch',
   'unauthorized',
   'wrong_device_server',
   'credential_store',
@@ -457,6 +493,8 @@ const permanent = [
   'core_missing',
   'core_integrity',
   'core_start',
+  'core_admin_required',
+  'ip_gateway',
   'not_connected',
 ]
 async function run(s: Server, action: Action, form: Form = {}, id = '', background = false) {
@@ -469,6 +507,7 @@ async function run(s: Server, action: Action, form: Form = {}, id = '', backgrou
     s.error = problem.value = ''
   }
   let dest = s.device
+  let verify = false
   try {
     if (action === 'register' && !dest) {
       dest = validate({ name: s.name, device: s.address, admin: s.admin }, s).device
@@ -497,7 +536,10 @@ async function run(s: Server, action: Action, form: Form = {}, id = '', backgrou
     const key = reason(e)
     core.failed(key)
     const issue = fault(key)
-    if (
+    if (action === 'register' && key === 'certificate_untrusted' && ipOrigin(dest)) {
+      s.wantPass = s.replaceInvalid = false
+      verify = true
+    } else if (
       action === 'register' &&
       ['registration_password_required', 'invalid_registration_password'].includes(key)
     ) {
@@ -525,11 +567,13 @@ async function run(s: Server, action: Action, form: Form = {}, id = '', backgrou
       if (visible() && (dialog.value === 'join' || dialog.value === 'members')) close()
     } else if (visible() && dialog.value) problem.value = message(e)
     else s.error = message(e)
-    if (issue) s.fault = issue
+    if (issue && !verify) s.fault = issue
   } finally {
     if (ticket === s.ticket) {
       s.pending = ''
       s.syncing = false
+      if (verify && visible() && !dialog.value && ipAddress.value === dest && !document.hidden)
+        reviewCertificate(dest, false, true)
     }
   }
 }
@@ -743,12 +787,14 @@ onUnmounted(() => {
       />
       <Console
         v-if="admin && active.admin"
+        ref="consolePanel"
         :key="active.admin"
         :base="active.admin"
         :device="active.device"
         :name="title(active)"
         @notify="notify"
         @edit="open('admin')"
+        @verify="reviewCertificate(active.admin, true, true)"
         @lock="lockAdmin"
         @changed="sync(active)"
       />
@@ -773,11 +819,22 @@ onUnmounted(() => {
                   v-model="address"
                   @input="edit"
                   :readonly="!!active.device"
-                  placeholder="输入 HTTPS 地址或粘贴邀请链接"
+                  placeholder="IP:端口、HTTPS 地址或邀请链接"
                   :disabled="!!busy"
                   spellcheck="false"
                   autocomplete="off"
                   required /><button
+                  v-if="ipAddress && !servers.some(s => s.admin === ipAddress)"
+                  type="button"
+                  title="查看设备证书"
+                  aria-label="查看设备证书"
+                  data-testid="device-certificate"
+                  class="icon-btn"
+                  :disabled="!!busy"
+                  @click="reviewCertificate(ipAddress, false)"
+                >
+                  <ShieldCheck /></button
+                ><button
                   v-if="active.device"
                   type="button"
                   aria-label="修改服务器"
@@ -974,6 +1031,9 @@ onUnmounted(() => {
     >
       <section v-if="dialog" class="dialog-body">
         <button class="icon-btn close" aria-label="关闭" :disabled="saving" @click="close"><X /></button>
+        <CertificatePanel v-if="dialog === 'certificate' || dialog === 'verify'"
+          :base="selected" :admin="inspectingAdmin" :verify="dialog === 'verify'"
+          @close="close" @trusted="trusted" @forgotten="forgotten" @saving="saving = $event" />
         <form v-if="dialog === 'invite'" @submit.prevent="acceptInvite">
           <h2>使用邀请链接</h2>
           <label>邀请链接<span class="input"><Link2 /><input ref="focus" data-testid="invite-input"
@@ -1230,7 +1290,7 @@ onUnmounted(() => {
                   spellcheck="false"
                   autocomplete="off"
                   @input="problem = ''"
-                  placeholder="输入 HTTPS 地址" /></span
+                  placeholder="IP:端口或 HTTPS 地址" /></span
             ></label>
             <p v-if="editing?.active" class="hint">请先断开这台服务器，再修改接入地址。</p>
           </template>
@@ -1240,7 +1300,7 @@ onUnmounted(() => {
               ><ShieldCheck /><input
                 v-model="draft.admin"
                 data-testid="admin-address"
-                placeholder="输入独立的管理地址"
+                placeholder="管理端 IP:端口或 HTTPS 地址"
                 spellcheck="false"
                 autocomplete="off"
                 @input="problem = ''"
@@ -1252,6 +1312,18 @@ onUnmounted(() => {
             }}保存后会显示“管理控制台”。只保留地址，不保存管理员密码。
           </p>
           <p class="hint" v-else>配置管理地址可在客户端管理这台服务器。仅需管理时可留空设备接入地址。</p>
+          <div class="profile-actions" v-if="editing">
+            <button type="button" class="text-btn" data-testid="profile-device-certificate"
+              v-if="dialog === 'profile' && ipOrigin(editing.device) && editing.device === draft.device"
+              @click="reviewCertificate(editing.device, false)">
+              <ShieldCheck />设备证书
+            </button>
+            <button type="button" class="text-btn" data-testid="profile-admin-certificate"
+              v-if="ipOrigin(editing.admin) && editing.admin === draft.admin"
+              @click="reviewCertificate(editing.admin, true)">
+              <ShieldCheck />管理证书
+            </button>
+          </div>
           <p role="alert" v-if="problem">{{ problem }}</p>
           <button
             class="primary wide"
@@ -1300,7 +1372,7 @@ onUnmounted(() => {
           <p class="hint">
             将从本机列表移除「{{ title(editing) }}」{{
               editing.active ? '并断开它的所有房间' : ''
-            }}。服务端记录和 Windows 中的设备身份将保留。
+            }}。将保留服务端记录、本机设备身份和已信任的证书。
           </p>
           <p role="alert" v-if="problem">{{ problem }}</p>
           <div class="confirm-actions">

@@ -56,7 +56,7 @@ const moving = ref(''),
 const stats = computed(() => [
   ['运行中', active(props.r)],
   ['待处理', props.r.members.filter((m) => ['waiting', 'stopping', 'issuing'].includes(m.status)).length],
-  ['异常', props.r.members.filter((m) => ['unknown', 'ip_mismatch'].includes(m.status)).length],
+  ['异常', props.r.members.filter((m) => ['unknown', 'ip_mismatch', 'ip_unassigned'].includes(m.status)).length],
 ])
 function change(m: Member, e: Event) {
   const el = e.target as HTMLSelectElement
@@ -201,7 +201,7 @@ async function deleteRule(index: number) {
               :class="
                 m.status === 'running'
                   ? 'accent'
-                  : ['unknown', 'ip_mismatch'].includes(m.status)
+                  : ['unknown', 'ip_mismatch', 'ip_unassigned'].includes(m.status)
                     ? 'danger'
                     : ''
               "

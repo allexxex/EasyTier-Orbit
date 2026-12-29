@@ -240,6 +240,25 @@ func (s *Service) observe(ctx context.Context) {
 	s.live = sample
 	s.lastPoll = time.Now()
 	s.mu.Unlock()
+	// Absence from a missing/failed device snapshot is not confirmation.
+	// Compare with the pre-poll tombstones to prevent races with fresh deletions.
+	for id, retired := range before.RetiredInstances {
+		instances := sample[retired.DeviceID]
+		if instances == nil {
+			continue
+		}
+		if _, found := instances[id]; found {
+			continue
+		}
+		if err := s.update(func(st state) ([]event, error) {
+			if current, ok := st.RetiredInstances[id]; ok && current == retired {
+				delete(st.RetiredInstances, id)
+			}
+			return nil, nil
+		}); err != nil {
+			log.Print("could not confirm retired instance stop")
+		}
+	}
 	for k, m := range before.Members {
 		if !m.Stopping || sample[m.DeviceID] == nil {
 			continue

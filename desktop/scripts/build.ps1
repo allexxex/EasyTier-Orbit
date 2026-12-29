@@ -29,8 +29,12 @@ try {
     if ($LASTEXITCODE) { throw 'Preview assets in production UI' }
     $options = @()
     if ($Installer) { $options = @('--features','installed') }
-    & cargo.exe build --release --manifest-path src-tauri/Cargo.toml --locked --offline @options
-    if ($LASTEXITCODE) { throw 'Rust build failed' }
+    $previousElevation=$env:ORBIT_RELEASE_ELEVATED
+    try {
+        $env:ORBIT_RELEASE_ELEVATED='1'
+        & cargo.exe build --release --manifest-path src-tauri/Cargo.toml --locked --offline @options
+        if ($LASTEXITCODE) { throw 'Rust build failed' }
+    } finally { $env:ORBIT_RELEASE_ELEVATED=$previousElevation }
     if ($Installer) {
         & $Python -IB installer/build.py
         if ($LASTEXITCODE) {throw 'Setup build failed'}

@@ -40,6 +40,11 @@ const INVALID: &str = "core_integrity";
 const WRITE: &str = "core_write";
 const SOURCE: &str = "core_source";
 const OLD: &str = "builtin";
+const BUNDLED: &str = "bundled";
+// Upstream full Windows development build, exact commit 2a1d058095a2dc265343efb611beaace529c5f2d.
+pub(crate) const BUNDLED_VERSION: &str = "2.7.2-nightly.20261228";
+const BUNDLED_CORE: &str = "5fe795afff7cca714dd34e853f218ae20bcd1c25cd41a047aaf74b9c32c42e09";
+const BUNDLED_TUN: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 const MAX_BUILDS: usize = 32;
 static STORE: Mutex<()> = Mutex::new(());
 static CHANGED: AtomicBool = AtomicBool::new(false);
@@ -73,8 +78,20 @@ impl Build {
             hashes: PINNED.map(|(_, hash)| hash.into()),
         }
     }
-    fn pins(&self) -> [(&str, &str); 3] {
-        std::array::from_fn(|i| (PINNED[i].0, self.hashes[i].as_str()))
+    fn bundled() -> Self {
+        Self {
+            id: BUNDLED.into(),
+            version: BUNDLED_VERSION.into(),
+            hashes: [BUNDLED_CORE.into(), String::new(), BUNDLED_TUN.into()],
+        }
+    }
+    fn pins(&self) -> Vec<(&str, &str)> {
+        PINNED
+            .iter()
+            .zip(&self.hashes)
+            .filter(|(_, hash)| !hash.is_empty())
+            .map(|((name, _), hash)| (*name, hash.as_str()))
+            .collect()
     }
     fn summary(&self) -> Value {
         json!({"id":self.id,"version":self.version,"custom":self.version=="custom","digest":self.hashes[0]})
@@ -93,6 +110,9 @@ impl Index {
         if id == OLD {
             return Some(Build::builtin());
         }
+        if id == BUNDLED {
+            return Some(Build::bundled());
+        }
         self.builds.iter().find(|b| b.id == id).cloned()
     }
     fn validate(&self) -> Result<()> {
@@ -100,7 +120,10 @@ impl Index {
             || self.builds.iter().enumerate().any(|(i, b)| {
                 !hex(&b.id, 32)
                     || self.builds[..i].iter().any(|other| other.id == b.id)
-                    || b.hashes.iter().any(|h| !hex(h, 64))
+                    || !hex(&b.hashes[0], 64)
+                    || !hex(&b.hashes[2], 64)
+                    || !(hex(&b.hashes[1], 64)
+                        || (b.hashes[1].is_empty() && no_packet_version(&b.version)))
                     || (b.version != "custom" && !official_version(&b.version))
             })
             || [&self.active, &self.previous]
@@ -124,6 +147,11 @@ pub fn official_version(s: &str) -> bool {
                     && v.pre.is_empty()
                     && v.build.is_empty()
             }))
+}
+
+pub(crate) fn no_packet_version(s: &str) -> bool {
+    official_version(s)
+        && semver::Version::parse(s).is_ok_and(|v| (v.major, v.minor, v.patch) > (2, 7, 2))
 }
 
 // Bind approval records to the Windows user and the installation directory.
@@ -319,11 +347,13 @@ impl<'a> Store<'a> {
     fn verify(&self, b: &Build) -> Result<Image> {
         let path = if b.id == OLD {
             self.base.to_path_buf()
+        } else if b.id == BUNDLED {
+            self.base.parent().ok_or(INVALID)?.join("bundled-core")
         } else {
             self.root.join(&b.id)
         };
         let mut locks = runtime::lock_tree(&path).map_err(|_| INVALID)?;
-        if b.id != OLD && fs::read_dir(&path).map_err(|_| INVALID)?.count() != 3 {
+        if b.id != OLD && fs::read_dir(&path).map_err(|_| INVALID)?.count() != b.pins().len() {
             return Err(INVALID.into());
         }
         locks.extend(engine::verify_pins(&path, &b.pins()).map_err(|_| INVALID)?);
@@ -334,6 +364,11 @@ impl<'a> Store<'a> {
         })
     }
     fn baseline(&self) -> Result<Image> {
+        if let Some(bundle) = self.base.parent().map(|p| p.join("bundled-core")) {
+            if bundle.exists() {
+                return self.verify(&Build::bundled());
+            }
+        }
         self.verify(&Build::builtin()).map_err(|_| {
             if !self.base.exists() {
                 "core_missing".into()
@@ -353,6 +388,7 @@ impl<'a> Store<'a> {
             .and_then(|b| self.verify(&b).ok());
         let good = match previous {
             Some(image) => image,
+            None if failed == BUNDLED => self.verify(&Build::builtin())?,
             None if failed != OLD => self.baseline()?,
             None => return Err(INVALID.into()),
         };
@@ -378,9 +414,10 @@ impl<'a> Store<'a> {
             _ => "invalid",
         };
         let mut items = Vec::new();
-        if self.base.exists()
-            && (current.as_ref().is_ok_and(|i| i.id == OLD) || self.baseline().is_ok())
-        {
+        if self.verify(&Build::bundled()).is_ok() {
+            items.push(Build::bundled().summary());
+        }
+        if self.verify(&Build::builtin()).is_ok() {
             items.push(Build::builtin().summary());
         }
         items.extend(idx.builds.iter().map(Build::summary));
@@ -401,7 +438,11 @@ impl<'a> Store<'a> {
             runtime::publish_at(
                 &self.root,
                 &self.root.join(&b.id),
-                files.each_ref().map(|v| v.as_slice()),
+                files
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !b.hashes[*i].is_empty())
+                    .map(|(_, v)| v.as_slice()),
                 &b.pins(),
             )?;
         }
@@ -460,6 +501,14 @@ pub fn failed(base: &Path, id: &str) -> Result<Image> {
     let _guard = STORE.lock().map_err(|_| WRITE)?;
     let store = Store::new(base)?;
     let mut idx = store.read()?;
+    if idx.active.is_none() && id == BUNDLED {
+        let image = store.verify(&Build::builtin()).map_err(|_| "core_start")?;
+        idx.active = Some(OLD.into());
+        idx.rollback = true;
+        store.save(&idx)?;
+        CHANGED.store(true, Ordering::Release);
+        return Ok(image);
+    }
     if idx.active.as_deref() != Some(id) {
         return Err("core_start".into());
     }
@@ -496,7 +545,7 @@ pub fn remove(base: &Path, id: &str) -> Result<Value> {
     let _guard = STORE.lock().map_err(|_| WRITE)?;
     let store = Store::new(base)?;
     let mut idx = store.read()?;
-    if id == OLD || idx.previous.as_deref() == Some(id) {
+    if id == OLD || id == BUNDLED || idx.previous.as_deref() == Some(id) {
         return Err("core_protected".into());
     }
     if idx.active.as_deref() == Some(id) {
@@ -518,7 +567,7 @@ impl Store<'_> {
     // Only the three images this application wrote may be deleted. Preserve
     // unknown or edited files and never follow links or recurse.
     fn clean(&self, b: &Build) {
-        if b.id == OLD || !hex(&b.id, 32) {
+        if b.id == OLD || b.id == BUNDLED || !hex(&b.id, 32) {
             return;
         }
         let path = self.root.join(&b.id);
@@ -549,18 +598,33 @@ fn pe64(bytes: &[u8], dll: bool) -> bool {
         && (header[23] & 0x20 != 0) == dll
 }
 fn hashes(files: &[Vec<u8>; 3]) -> Result<[String; 3]> {
-    if files
-        .iter()
-        .enumerate()
-        .any(|(i, data)| data.len() > 64 * 1024 * 1024 || !pe64(data, i != 0))
-    {
+    if files.iter().enumerate().any(|(i, data)| {
+        !(i == 1 && data.is_empty()) && (data.len() > 64 * 1024 * 1024 || !pe64(data, i != 0))
+    }) {
         return Err(SOURCE.into());
     }
-    Ok(files
-        .each_ref()
-        .map(|bytes| format!("{:x}", Sha256::digest(bytes))))
+    Ok(files.each_ref().map(|bytes| {
+        if bytes.is_empty() {
+            String::new()
+        } else {
+            format!("{:x}", Sha256::digest(bytes))
+        }
+    }))
 }
 pub fn install(base: &Path, version: &str, files: [Vec<u8>; 3]) -> Result<Value> {
+    install_checked(base, version, files, false)
+}
+
+pub fn install_auto(base: &Path, version: &str, files: [Vec<u8>; 3]) -> Result<Value> {
+    install_checked(base, version, files, true)
+}
+
+fn install_checked(
+    base: &Path,
+    version: &str,
+    files: [Vec<u8>; 3],
+    automatic: bool,
+) -> Result<Value> {
     if cfg!(feature = "installed") {
         return Err("core_installed".into());
     }
@@ -568,12 +632,26 @@ pub fn install(base: &Path, version: &str, files: [Vec<u8>; 3]) -> Result<Value>
         return Err("core_incompatible".into());
     }
     let hashes = hashes(&files)?;
+    if (hashes[1].is_empty() && !no_packet_version(version))
+        || (automatic && (!hashes[1].is_empty() || !no_packet_version(version)))
+    {
+        return Err("core_incompatible".into());
+    }
     if version == "2.7.2" && hashes != Build::builtin().hashes {
         return Err("core_download_invalid".into());
     }
     let _guard = STORE.lock().map_err(|_| WRITE)?;
     let store = Store::new(base)?;
     let mut idx = store.read()?;
+    if automatic {
+        let active = store.current(&mut idx)?;
+        let current = idx.get(&active.id).ok_or(INVALID)?;
+        let old = semver::Version::parse(&current.version).map_err(|_| "core_incompatible")?;
+        let new = semver::Version::parse(version).map_err(|_| "core_incompatible")?;
+        if new <= old {
+            return Ok(store.describe(&mut idx));
+        }
+    }
     let existing = idx
         .builds
         .iter()
@@ -646,6 +724,25 @@ mod tests {
         assert_eq!(regular.scope, verbatim.scope);
         assert_ne!(regular.scope, portable.scope);
         assert!(Store::new(Path::new("relative")).is_err());
+    }
+
+    #[test]
+    fn bundled_preview_has_only_two_pinned_files() {
+        let build = Build::bundled();
+        assert_eq!(
+            build.pins(),
+            vec![
+                ("easytier-core.exe", BUNDLED_CORE),
+                ("wintun.dll", BUNDLED_TUN)
+            ]
+        );
+        assert_eq!(
+            Index::default().get(BUNDLED).unwrap().version,
+            BUNDLED_VERSION
+        );
+        assert!(!no_packet_version("2.7.2"));
+        assert!(no_packet_version("2.7.3"));
+        assert!(!no_packet_version("2.7.3-nightly"));
     }
 
     #[test]

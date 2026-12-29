@@ -113,7 +113,7 @@ async fn core_versions(
         *manager.preview.lock().await = preview;
         return Ok(view);
     }
-    let bytes = if action == "download" {
+    let bytes = if matches!(action.as_str(), "download" | "auto_download") {
         let release = manager
             .releases
             .lock()
@@ -140,6 +140,9 @@ async fn core_versions(
         let _guard = guard;
         match action.as_str() {
             "download" => versions::install(&base, &id, bytes.ok_or("core_download_invalid")?),
+            "auto_download" => {
+                versions::install_auto(&base, &id, bytes.ok_or("core_download_invalid")?)
+            }
             "import" => preview.ok_or("core_custom_changed")?.confirm(&base, &id),
             "select" => versions::select(&base, &id, false),
             "rollback" => versions::select(&base, &id, true),
@@ -264,6 +267,21 @@ async fn device(
         let _ = window.emit("core-changed", ());
     }
     result
+}
+
+#[tauri::command]
+async fn server_certificate(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    base: String,
+    action: String,
+    fingerprint: String,
+) -> Result<Value, String> {
+    check_view(&window)?;
+    session
+        .service
+        .certificate(&base, &action, &fingerprint)
+        .await
 }
 
 #[tauri::command]
@@ -496,6 +514,7 @@ pub fn run() {
         .manage(crate::versions::Manager::default())
         .invoke_handler(tauri::generate_handler![
             device,
+            server_certificate,
             admin,
             core_status,
             core_versions,
@@ -639,6 +658,7 @@ mod tests {
             })
             .invoke_handler(tauri::generate_handler![
                 device,
+                server_certificate,
                 admin,
                 lock,
                 autostart,

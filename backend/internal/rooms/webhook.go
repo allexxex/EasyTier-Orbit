@@ -64,6 +64,7 @@ func (s *Service) validate(w http.ResponseWriter, req *http.Request) error {
 		cfg := object{
 			"instance_id": m.InstanceID, "hostname": d.Hostname, "network_name": r.NetworkName,
 			"dhcp": false, "virtual_ipv4": m.IP, "network_length": 24, "networking_method": 1,
+			"dev_name":          "orb-" + digest(m.InstanceID)[:11],
 			"public_server_url": r.PeerURLs[0], "peer_urls": r.PeerURLs, "listener_urls": []string{},
 			"secure_mode": object{"enabled": true, "local_private_key": m.PrivateKey},
 			"acl":         st.acl(m), "disable_upnp": true, "disable_ipv6": true, "enable_magic_dns": false,
@@ -99,8 +100,9 @@ type memberView struct {
 }
 type deviceView struct {
 	Device
-	Status string `json:"status"`
-	Online bool   `json:"online"`
+	Status               string `json:"status"`
+	Online               bool   `json:"online"`
+	AdminCredentialState string `json:"admin_credential_state,omitempty"`
 }
 type myRoom struct {
 	memberView
@@ -160,7 +162,16 @@ func (s *Service) deviceView(d device) deviceView {
 		status = "blocked"
 	}
 	_, online := s.live[d.ID]
-	return deviceView{d.Device, status, online && time.Since(s.lastPoll) < 10*time.Second}
+	credential := ""
+	if d.Admin {
+		credential = "ready"
+		if d.AdminHash == "" {
+			credential = "uninitialized"
+		} else if d.MustChangeAdminPassword {
+			credential = "initial"
+		}
+	}
+	return deviceView{Device: d.Device, Status: status, Online: online && time.Since(s.lastPoll) < 10*time.Second, AdminCredentialState: credential}
 }
 func (s *Service) memberView(m member, now time.Time) memberView {
 	v := memberView{Membership: m.Membership, Status: "waiting", Peers: -1}
@@ -183,6 +194,8 @@ func (s *Service) memberView(m member, now time.Time) memberView {
 		v.Status = "running"
 		v.Peers = info.Peers
 		v.LatencyMS = info.LatencyMS
+	case found && info.IPv4 == "":
+		v.Status = "ip_unassigned"
 	case found:
 		v.Status = "ip_mismatch"
 	}

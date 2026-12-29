@@ -90,7 +90,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
     if sum(bool(target) for target in (dev06, diagnostics, relay_recovery)) > 1:
         raise ValueError("ambiguous_build_target")
     base = (root / "VERSION").read_text().strip()
-    if base != "0.11.0":
+    if base != "0.11.5":
         raise ValueError("unexpected_base_version")
     suffix = "-dev.3" if relay_recovery else "-dev.2" if diagnostics else "-dev" if dev06 else ""
     version = base + suffix
@@ -101,7 +101,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
     artifact = dist / (prefix + ".tar.gz")
     sums = dist / "SHA256SUMS"
     items = {}
-    for name in sorted(FILES | {"hub.example.json", "README.md","hub.py","promote.py","upstream.py","migrate.py","quick.py"}):
+    for name in sorted(FILES | {"hub.example.json", "README.md","hub.py","promote.py","upstream.py","migrate.py","quick.py","hub_update.py"}):
         if name in BINARIES:
             data = (binaries / name).read_bytes()
             if not data.startswith(b"\x7fELF\x02\x01") or data[18:20] != b"\x3e\x00":

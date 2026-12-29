@@ -2,7 +2,7 @@ import { computed, shallowRef, watch, type Ref } from 'vue'
 import type { ServiceMode } from './api'
 import type { Server } from './servers'
 
-export const version = '0.10.0'
+export const version = '0.11.5'
 export const statuses = {
   idle: ['未连接', '在服务器列表选择连接。'],
   admin: ['仅管理', '未设置设备接入地址。'],
@@ -38,8 +38,9 @@ export function fault(key: string): Fault | null {
     return 'auth'
   if (key === 'offline' || key === 'server_error') return 'offline'
   if (key.startsWith('service_')) return 'service'
-  if (key.startsWith('core_')) return 'core'
-  if (['wrong_device_server', 'invalid_response'].includes(key)) return 'config'
+  if (key.startsWith('core_') || key === 'ip_gateway') return 'core'
+  if (key.startsWith('certificate_') ||
+      ['wrong_device_server', 'invalid_response', 'config_origin_mismatch'].includes(key)) return 'config'
   return null
 }
 

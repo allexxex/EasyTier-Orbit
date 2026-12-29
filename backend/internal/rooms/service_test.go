@@ -488,3 +488,75 @@ func TestPreapprovedNetworkPool(t *testing.T) {
 		t.Fatal("retired network name reused")
 	}
 }
+
+func TestRetiredInstanceQuarantinesSubnet(t *testing.T) {
+	f := setup(t)
+	d := f.register()
+	first := f.create(object{})
+	f.assign(first, d, "owner")
+	f.sync(first)
+	original := f.s.snapshot().Rooms[first]
+	old := f.s.snapshot().Members[key(first, d.id)]
+	f.fake.live[d.id] = map[string]etweb.Instance{old.InstanceID: {IPv4: old.IP}}
+	f.s.observe(t.Context())
+	f.call(202, "DELETE", path(first), f.admin, nil)
+	f.configs(d, 0)
+	f.sync(first)
+	if err := f.s.update(func(st state) ([]event, error) {
+		r := st.Rooms[first]
+		r.DrainUntil = time.Now().Add(-time.Second)
+		st.Rooms[first] = r
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.sync(first)
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open()
+	// An old client still has the adapter; the quarantine survives a reboot.
+	f.s.observe(t.Context())
+	second := f.create(object{})
+	if r := f.s.snapshot().Rooms[second]; r.Subnet == original.Subnet {
+		t.Fatal("reused live retired subnet")
+	}
+	f.fake.live[d.id] = nil
+	f.s.observe(t.Context())
+	if _, ok := f.s.snapshot().RetiredInstances[old.InstanceID]; !ok {
+		t.Fatal("absent snapshot released quarantine")
+	}
+	f.fake.live[d.id] = map[string]etweb.Instance{}
+	f.s.observe(t.Context())
+	if _, ok := f.s.snapshot().RetiredInstances[old.InstanceID]; ok {
+		t.Fatal("confirmed stop did not release quarantine")
+	}
+	third := f.create(object{})
+	if r := f.s.snapshot().Rooms[third]; r.Subnet != original.Subnet {
+		t.Fatal("safe subnet not reusable")
+	}
+}
+
+func TestUnassignedAddressIsNotRunning(t *testing.T) {
+	f := setup(t)
+	d := f.register()
+	id := f.create(object{})
+	f.assign(id, d, "owner")
+	f.sync(id)
+	m := f.s.snapshot().Members[key(id, d.id)]
+	f.fake.live[d.id] = map[string]etweb.Instance{m.InstanceID: {IPv4: ""}}
+	f.s.observe(t.Context())
+	if got := f.mine(d, "approved", 1)[id]; got.Status != "ip_unassigned" || got.OnlineMembers != 0 {
+		t.Fatal("empty address treated as connected")
+	}
+	f.fake.live[d.id][m.InstanceID] = etweb.Instance{IPv4: "10.126.126.1"}
+	f.s.observe(t.Context())
+	if got := f.mine(d, "approved", 1)[id]; got.Status != "ip_mismatch" || got.OnlineMembers != 0 {
+		t.Fatal("mismatch not detected")
+	}
+	f.fake.live[d.id][m.InstanceID] = etweb.Instance{IPv4: m.IP}
+	f.s.observe(t.Context())
+	if got := f.mine(d, "approved", 1)[id]; got.Status != "running" || got.OnlineMembers != 1 {
+		t.Fatal("exact IP not accepted")
+	}
+}

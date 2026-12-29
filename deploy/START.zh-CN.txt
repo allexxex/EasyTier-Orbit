@@ -1,4 +1,4 @@
-EasyTier Orbit 0.11.0    从这里开始
+EasyTier Orbit 0.11.5    从这里开始
 
 1. 管理机    上传 install-orbit.sh 到 /root/。双击 Copy-Hub-Command.cmd，
    将已校验命令粘贴到对应的 Xshell root 会话。选择两个 TCP 端口并输入 INSTALL。
@@ -10,12 +10,15 @@ EasyTier Orbit 0.11.0    从这里开始
    cat /etc/et-orbit/first-login.json
    admin 管理登录，registration 设备报到。不要发给他人或截图。
 
-3. 面板设置    在「全局设置」修改管理员密码、上传受信任的证书。
+3. IP 直连    在「全局设置」修改管理员密码。无域名时保留自签证书即可。
+   Orbit 0.11.1 及以上客户端填写 IP:设备外部端口。管理入口另填 IP:管理外部端口。
+   首次连接时与 bash /root/install-orbit.sh --status 显示的完整指纹核对，一致才信任。
    设备接入地址可留空。新增中继，填中继的实际外部 IPv4:端口，保存后点「部署中继」。
    游戏中继另需一条 TCP + UDP 映射，内部端口默认 21010。
 
 4. 中继机    上传 install-relay.sh 到 /root/，双击 Copy-Relay-Command.cmd。
    选 1 导入面板下载的配置，或选 2 用设备 HTTPS 地址和一次性接入码。
+   使用接入码连接自签 IPv4 入口时，按提示粘贴管理机终端给出的 SHA-256 指纹。
    每台中继都操作一次。管理机也可同时运行一个独立中继。
 
 工具包适用 Debian 13 x86_64。两个脚本各自独立。原版内核默认自动获取。

@@ -340,7 +340,9 @@ def bundle(m):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check",action="store_true",help="compare archived data without writing")
-    parser.add_argument("--v080",action="store_true",help="separate 0.8.0 inventory, leaving older installers reproducible")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--v080",action="store_true",help="separate 0.8.0 inventory, leaving older installers reproducible")
+    target.add_argument("--desktop", action="store_true", help="inventory for the current desktop package version")
     args = parser.parse_args()
     m = Materials()
     env, bin_dir = local_env()
@@ -351,6 +353,10 @@ def main():
     outputs = {ARCHIVE:data, "dependencies.csv":m.files["dependencies.csv"],
                "SHA256SUMS":f"{sha(data)}  {ARCHIVE}\n".encode("ascii")}
     dest = HERE/"0.8.0" if args.v080 else HERE
+    if args.desktop:
+        version = json.loads((DESKTOP.parent / "package.json").read_text(encoding="utf-8"))["version"]
+        require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "invalid desktop version")
+        dest = HERE/version
     require(dest.resolve() == dest, "linked output directory")
     if not args.check:
         dest.mkdir(exist_ok=True)

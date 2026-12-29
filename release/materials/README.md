@@ -1,4 +1,4 @@
-# EasyTier Orbit 0.6.0 第三方材料
+# EasyTier Orbit 第三方材料
 
 本目录对应 Linux amd64 服务端、内嵌 Web 管理端和 Windows x64 客户端。阅读 dependencies.csv 时，可按 consumer 筛选使用组件，按 notice_directory 查找随包文本。表格为 UTF-8，作用域包名前的单引号用于电子表格安全显示。
 

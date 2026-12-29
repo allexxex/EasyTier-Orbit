@@ -118,9 +118,9 @@ async function generate(action: 'relay-profile' | 'relay-code') {
         <button class="link" @click="reset">隐藏</button>
       </div>
       <small>
-        设备入口需有受信任的证书。请在安装向导填写
+        请在安装向导填写
         {{ deviceOrigin(ticket.device_url || '') || '外部 HTTPS 设备接入地址' }}，
-        再按提示输入接入码。此码仅可使用一次，{{ new Date(ticket.expires_at).toLocaleTimeString('zh-CN', { hour12: false }) }}
+        使用自签证书和 IPv4 时，在 0.11.1 及以上向导中粘贴管理机终端的 SHA-256 指纹，再输入接入码。此码仅可使用一次，{{ new Date(ticket.expires_at).toLocaleTimeString('zh-CN', { hour12: false }) }}
         到期。重新生成或修改节点列表会使旧码失效。
       </small>
     </template>

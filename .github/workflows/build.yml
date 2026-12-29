@@ -51,6 +51,8 @@ jobs:
           bash -n orbit-hub.run
           bash -n install-orbit.sh
           bash -n install-relay.sh
+          sh -n install-orbit.sh
+          sh -n install-relay.sh
           python3 -m zipfile -t "Orbit-Hub-$(cat ../../VERSION)-Xshell.zip"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -101,10 +103,18 @@ jobs:
       - name: Check update metadata and portable UI
         working-directory: desktop
         run: pnpm run test
+      - name: Fetch the pinned public-candidate EasyTier bundle
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $bundle = & ./desktop/scripts/prepare-bundle.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'orbit-core')
+          "ORBIT_CORE_BUNDLE_DIR=$bundle" >> $env:GITHUB_ENV
       - name: Build offline and test Rust
         run: |
           ./desktop/scripts/build.ps1
           cargo test --locked --offline --release --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Verify IP certificate trust and encrypted configuration delivery on loopback
+        run: python -IB desktop/tests/ip-tls.py --release
       - name: Check ZIP contents, checksums and import guards
         run: ./desktop/tests/package.ps1 -ArchiveOnly
       - name: Build and verify the per-user Lite installer
@@ -125,39 +135,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish:
-    name: Publish tagged pre-release
-    needs: [server, portable]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'allexxex/EasyTier-Orbit'
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: orbit-windows-x64
-          path: out
-      - name: Verify exactly the portable ZIP, Lite installer and checksums before publishing
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(node -p 'require("./desktop/package.json").version')"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
-          name="EasyTier-Orbit-$version-win-x64.zip"
-          lite="EasyTier-Orbit-$version-Lite-Setup-x64.exe"
-          notes="release/$GITHUB_REF_NAME.md"
-          test -s "$notes"
-          mapfile -t zips < <(find out -type f -name "$name")
-          test "${#zips[@]}" -eq 1
-          test "$(find out -type f | wc -l)" -eq 3
-          folder="$(dirname "${zips[0]}")"
-          (cd "$folder" && test -s "$lite" && sha256sum "$name" "$lite" | cmp - SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" "$folder/$lite" "$folder/$name" "$folder/SHA256SUMS" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
-            --title "EasyTier Orbit $GITHUB_REF_NAME · Windows x64" --notes-file "$notes"
+  # Signed public releases are assembled by the maintainer after both CI
+  # jobs pass. Do not let an unsigned tag-triggered job publish a partial
+  # Windows-only release or race the signed Linux release manifest.

@@ -1,14 +1,14 @@
 //! User-opted machine service. Only the installed, elevated desktop can edit
-//! its protected state. The service has no listener, RPC API or command parser.
+//! its protected state. Only a pinned core's job has a private WS listener.
 use super::{http, identity::hostname, Result, MAX_SERVERS};
-use crate::engine::{valid_lease, Engine};
+use crate::engine::{valid_lease, valid_pinned_config, Engine};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env, fs,
     mem::size_of,
     os::windows::fs::MetadataExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -56,11 +56,21 @@ pub(super) struct Profile {
     pub(super) id: String,
     pub(super) endpoint: String,
     pub(super) lease: String,
+    // SYSTEM cannot use the desktop user's certificate store. Preserve the
+    // selected pin inside the same protected revision as the WSS endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<String>,
 }
 
 impl Profile {
-    pub(super) fn new(id: String, endpoint: String, previous: Option<&Self>) -> Result<Self> {
-        if let Some(old) = previous.filter(|p| p.id == id && p.endpoint == endpoint) {
+    pub(super) fn new(
+        id: String,
+        endpoint: String,
+        previous: Option<&Self>,
+        pin: Option<String>,
+    ) -> Result<Self> {
+        if let Some(old) = previous.filter(|p| p.id == id && p.endpoint == endpoint && p.pin == pin)
+        {
             return Ok(old.clone());
         }
         let mut lease = String::new();
@@ -84,11 +94,42 @@ impl Profile {
             id,
             endpoint,
             lease,
+            pin,
         })
     }
 
+    fn valid_endpoint(&self, base: &str) -> bool {
+        http::valid_config(base, &self.endpoint)
+            && self
+                .pin
+                .as_deref()
+                .is_none_or(|pin| valid_pinned_config(base, &self.endpoint, pin))
+    }
+
+    pub(super) fn ensure(
+        &self,
+        engine: &mut Engine,
+        runtime: &Path,
+        name: &str,
+        base: &str,
+    ) -> Result<()> {
+        if !self.valid_endpoint(base) {
+            return Err("invalid_response".into());
+        }
+        engine.ensure_config(
+            runtime,
+            &self.id,
+            name,
+            &self.endpoint,
+            &self.lease,
+            self.pin.as_deref(),
+        )
+    }
+
     fn reuse_service_lease(&mut self, old: Option<&Self>) {
-        if let Some(p) = old.filter(|p| p.id == self.id && p.endpoint == self.endpoint) {
+        if let Some(p) =
+            old.filter(|p| p.id == self.id && p.endpoint == self.endpoint && p.pin == self.pin)
+        {
             self.lease.clone_from(&p.lease);
         }
     }
@@ -118,7 +159,7 @@ fn valid(profiles: &Profiles) -> bool {
                 && unique.insert(&p.lease)
                 && http::origin(base).as_ref() == Ok(base)
                 && http::uuid(&p.id)
-                && http::valid_config(base, &p.endpoint)
+                && p.valid_endpoint(base)
         })
 }
 
@@ -818,12 +859,11 @@ fn worker(h: SERVICE_STATUS_HANDLE) -> Result<()> {
             previous = None;
         }
         let failed = health.poll(Instant::now(), &desired, |base, p| {
-            engines.entry(base.to_owned()).or_default().ensure(
+            p.ensure(
+                engines.entry(base.to_owned()).or_default(),
                 &runtime,
-                &p.id,
                 &name,
-                &p.endpoint,
-                &p.lease,
+                base,
             )
         });
         if previous != Some(failed) {
@@ -979,6 +1019,7 @@ mod tests {
         let id = "a3be2180-5490-4d12-83bc-01995e8b81c2";
         let mut p = Profiles::new();
         let profile = Profile {
+            pin: None,
             id: id.into(),
             endpoint: format!("wss://config.example.test/{}", "a".repeat(30)),
             lease: "a".repeat(32),
@@ -1001,8 +1042,44 @@ mod tests {
         assert!(!serde_json::to_string(&p).unwrap().contains("token"));
     }
     #[test]
+    fn pinned_jobs_bind_to_one_origin_and_one_leaf() {
+        let base = "https://192.0.2.22:3030";
+        let original = Profile {
+            id: "a3be2180-5490-4d12-83bc-01995e8b81c2".into(),
+            endpoint: format!("wss://192.0.2.22:3030/{}", "a".repeat(30)),
+            lease: "a".repeat(32),
+            pin: Some("c".repeat(64)),
+        };
+        let revision = serde_json::to_vec(&original).unwrap();
+        let restored: Profile = serde_json::from_slice(&revision).unwrap();
+        assert!(restored == original);
+        assert!(restored.valid_endpoint(base));
+        assert!(!restored.valid_endpoint("https://192.0.2.22:3040"));
+        let mut next = Profile {
+            lease: "b".repeat(32),
+            ..original.clone()
+        };
+        for changed in [None, Some("d".repeat(64))] {
+            next.pin = changed;
+            next.reuse_service_lease(Some(&original));
+            assert_ne!(next.lease, original.lease);
+        }
+        next.pin = Some("bad".into());
+        assert!(!next.valid_endpoint(base));
+        // The previous revision had no pin field. Preserve that wire shape.
+        next.pin = None;
+        let legacy = serde_json::to_string(&next).unwrap();
+        assert!(!legacy.contains("pin"));
+        assert!(serde_json::from_str::<Profile>(&legacy)
+            .unwrap()
+            .pin
+            .is_none());
+    }
+
+    #[test]
     fn only_the_same_registration_reuses_a_job() {
         let original = Profile {
+            pin: None,
             id: "a3be2180-5490-4d12-83bc-01995e8b81c2".into(),
             endpoint: format!("wss://config.example.test/{}", "a".repeat(30)),
             lease: "a".repeat(32),
@@ -1038,6 +1115,7 @@ mod tests {
                 (
                     format!("https://{s}.example.test"),
                     Profile {
+                        pin: None,
                         id: "a3be2180-5490-4d12-83bc-01995e8b81c2".into(),
                         endpoint: format!("wss://config.example.test/{}", s.repeat(30)),
                         lease: s.repeat(32),

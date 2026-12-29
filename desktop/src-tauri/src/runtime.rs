@@ -173,9 +173,13 @@ fn publish<R: Read>(
 pub(super) fn publish_at<R: Read>(
     app: &Path,
     target: &Path,
-    inputs: [R; 3],
-    pins: &[(&str, &str); 3],
+    inputs: impl IntoIterator<Item = R>,
+    pins: &[(&str, &str)],
 ) -> Result<(), &'static str> {
+    let inputs: Vec<_> = inputs.into_iter().collect();
+    if inputs.len() != pins.len() {
+        return Err(WRITE);
+    }
     let mut stage = Stage::create(app).map_err(|_| WRITE)?;
     for (&(name, digest), mut input) in pins.iter().zip(inputs) {
         stage.copy(name, &mut input, digest).map_err(|_| WRITE)?;

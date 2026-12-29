@@ -1,6 +1,7 @@
 //! Each canonical device API origin owns one EasyTier core. Each core
 //! independently runs the rooms assigned by that server.
 mod admin;
+mod certificate;
 pub(crate) mod host;
 mod http;
 mod identity;
@@ -163,8 +164,13 @@ impl Service {
     }
 
     pub async fn check_device(&self, raw: &str) -> Result<()> {
+        let _reading = self.migration.read().await;
         let base = http::origin(raw)?;
-        self.health(&base, "device").await.map(|_| ())
+        self.connect(&base)
+            .await?
+            .health("device")
+            .await
+            .map(|_| ())
     }
 
     pub async fn exit_desktop(&self) {
@@ -220,7 +226,7 @@ impl Service {
             let name = hostname();
             for (base, p) in &desired {
                 let mut engine = Engine::default();
-                engine.ensure(runtime, &p.id, &name, &p.endpoint, &p.lease)?;
+                p.ensure(&mut engine, runtime, &name, base)?;
                 acquired.push((base, engine));
             }
             let removed = host::remove_checked(Some(&desired));
@@ -267,9 +273,24 @@ impl Service {
             _ = stop.wait_for(|retired| *retired) => Err("not_connected".into()),
             result = self.apply(&mut local, runtime, &base, &action, payload) => result,
         };
+        let cert_failure = matches!(
+            result.as_ref().err().map(String::as_str),
+            Some(
+                "certificate_changed"
+                    | "certificate_untrusted"
+                    | "ip_gateway"
+                    | "certificate_expired"
+                    | "certificate_storage"
+                    | "config_origin_mismatch"
+            )
+        );
+        if cert_failure {
+            local.disconnect();
+        }
         let idle = matches!(local.status, Status::Offline);
         if idle
             && (was_active
+                || cert_failure
                 || matches!(
                     result.as_ref().err().map(String::as_str),
                     Some("unauthorized")
@@ -302,13 +323,16 @@ impl Service {
                 _ => return Err("invalid_request".into()),
             }
         }
-        let mut saved = match self.vault.lock().await.read(base) {
+        let vault = self.vault.lock().await;
+        let pin = vault.pin(base)?;
+        let mut saved = match vault.read(base, pin.as_deref()) {
             Ok(id) => id,
             Err(e) => {
                 local.disconnect();
                 return Err(e);
             }
         };
+        drop(vault);
         let replace = action == "register" && payload["replace_invalid"] == true;
         if replace && saved.is_none() {
             return Err("invalid_request".into());
@@ -317,9 +341,12 @@ impl Service {
             local.disconnect();
             return Ok(Value::Null);
         }
-        let required = if connecting {
+        if connecting {
             Engine::preflight(runtime)?;
-            self.health(base, "device").await?
+        }
+        let connection = self.connection(base, pin)?;
+        let required = if connecting {
+            connection.health("device").await?
         } else {
             false
         };
@@ -329,7 +356,7 @@ impl Service {
         let mut checked = None;
         if replace {
             let previous = saved.as_ref().ok_or("invalid_request")?;
-            let reply = self.rooms(base, previous).await?;
+            let reply = connection.rooms(previous).await?;
             if reply.status == 401 {
                 local.disconnect();
                 saved = None;
@@ -342,12 +369,16 @@ impl Service {
             Some(id) => id,
             None if action == "register" => {
                 let data = registration(&name, required, &payload)?;
-                let reply = self
-                    .request(base, "POST", "api/register", None, data)
+                let reply = connection
+                    .request("POST", "api/register", None, data)
                     .await?;
                 let id: Identity = serde_json::from_value(reply.device_result()?)
                     .map_err(|_| "invalid_response")?;
-                self.vault.lock().await.store(base, &id)?;
+                validate_endpoint(base, connection.pin.as_deref(), &id.config_server)?;
+                self.vault
+                    .lock()
+                    .await
+                    .store(base, connection.pin.as_deref(), &id)?;
                 local.status = Status::Offline;
                 id
             }
@@ -357,9 +388,10 @@ impl Service {
             }
         };
 
+        validate_endpoint(base, connection.pin.as_deref(), &id.config_server)?;
         let mut denied = false;
         if matches!(action, "join" | "toggle") {
-            let changed = self.change(base, &id, action, &payload).await;
+            let changed = connection.change(&id, action, &payload).await;
             match changed.as_ref().err().map(String::as_str) {
                 Some("unauthorized") => {
                     local.disconnect();
@@ -376,7 +408,7 @@ impl Service {
         }
         let reply = match checked {
             Some(reply) => reply,
-            None => self.rooms(base, &id).await?,
+            None => connection.rooms(&id).await?,
         };
         if reply.status == 401 {
             local.disconnect();
@@ -391,41 +423,45 @@ impl Service {
                 json!({"hostname":name,"device_id":id.device_id,"status":"blocked","rooms":[]}),
             );
         }
-        let data = view::snapshot(reply.device_result()?, &id.device_id, &name)?;
-        let mut profile =
-            host::Profile::new(id.device_id, id.config_server, local.profile.as_ref())?;
+        #[allow(unused_mut)]
+        let mut data = view::snapshot(reply.device_result()?, &id.device_id, &name)?;
+        let mut profile = host::Profile::new(
+            id.device_id,
+            id.config_server,
+            local.profile.as_ref(),
+            connection.pin,
+        )?;
         if host::route(base, Some(&mut profile))? {
             local.engine.release();
         } else {
-            local.engine.ensure(
-                runtime,
-                &profile.id,
-                &name,
-                &profile.endpoint,
-                &profile.lease,
-            )?;
+            profile.ensure(&mut local.engine, runtime, &name, base)?;
         }
         local.profile = Some(profile);
         local.status = Status::Online;
+        #[cfg(not(test))]
+        crate::inspection::verify_room_interfaces(&mut data);
         if denied {
             Err("forbidden".into())
         } else {
             Ok(data)
         }
     }
+}
 
-    async fn rooms(&self, base: &str, id: &Identity) -> Result<http::Reply> {
-        self.request(
-            base,
-            "GET",
-            "api/my-rooms?roster=1",
-            Some(&id.token),
-            Value::Null,
-        )
-        .await
+fn validate_endpoint(base: &str, pin: Option<&str>, endpoint: &str) -> Result<()> {
+    if pin.is_some_and(|p| !crate::engine::valid_pinned_config(base, endpoint, p)) {
+        return Err("config_origin_mismatch".into());
+    }
+    Ok(())
+}
+
+impl http::Connection {
+    async fn rooms(&self, id: &Identity) -> Result<http::Reply> {
+        self.request("GET", "api/my-rooms?roster=1", Some(&id.token), Value::Null)
+            .await
     }
 
-    async fn change(&self, base: &str, id: &Identity, action: &str, input: &Value) -> Result<()> {
+    async fn change(&self, id: &Identity, action: &str, input: &Value) -> Result<()> {
         let reply = if action == "join" {
             let code = input["room_code"]
                 .as_str()
@@ -440,7 +476,6 @@ impl Service {
                 return Err("forbidden".into());
             }
             self.request(
-                base,
                 "POST",
                 "api/join",
                 Some(&id.token),
@@ -454,7 +489,6 @@ impl Service {
                 .ok_or("invalid_request")?;
             let enabled = input["enabled"].as_bool().ok_or("invalid_request")?;
             self.request(
-                base,
                 "PUT",
                 &format!("api/my-rooms/{room}"),
                 Some(&id.token),
@@ -555,7 +589,13 @@ mod tests {
             .await;
         assert_eq!(result.unwrap_err(), "core_missing");
         assert!(service.client.get().is_none());
-        assert!(service.vault.lock().await.read(base).unwrap().is_none());
+        assert!(service
+            .vault
+            .lock()
+            .await
+            .read(base, None)
+            .unwrap()
+            .is_none());
         assert!(service.devices.lock().await.slots.is_empty());
     }
 

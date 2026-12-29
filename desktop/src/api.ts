@@ -37,7 +37,10 @@ export type Action = 'register' | 'resume' | 'refresh' | 'disconnect' | 'join' |
 export type Form = Record<string, string | boolean>
 export type Reply = { status: number; data: unknown }
 export function origin(input: string) {
-  const raw = input.trim()
+  const address = input.trim()
+  // Never guess the scheme of arbitrary links. Bare numeric hosts always use TLS.
+  const numeric = /^(?:(?:(?:0|[1-9]\d{0,2})\.){3}(?:0|[1-9]\d{0,2})|\[[a-fA-F0-9:.]+\])(?::\d+)?\/?$/
+  const raw = numeric.test(address) ? 'https://' + address : address
   if (!/^https?:\/\/[^/?#\\@\s]+\/?$/i.test(raw) || /:\/?$/.test(raw)) throw Error('invalid_server')
   let url: URL
   try {
@@ -50,18 +53,54 @@ export function origin(input: string) {
     throw Error('insecure_server')
   return url.origin
 }
+export function ipOrigin(input: string) {
+  try {
+    const base = origin(input)
+    return /^https:\/\/(?:[\d.]+|\[[\da-f:.]+\])(?::\d+)?$/.test(base) ? base : ''
+  } catch {
+    return ''
+  }
+}
+export type CertificateAction = 'probe' | 'trust' | 'forget' | 'status'
+export type Certificate = { base: string; fingerprint: string; trusted: boolean }
+export async function certificate(base: string, action: CertificateAction, fingerprint = '') {
+  if (!base || ipOrigin(base) !== base) throw Error('invalid_server')
+  const result: Certificate =
+    import.meta.env.MODE === 'showcase' && demo
+      ? (await import('./sample')).serverCertificate(base, action, fingerprint)
+      : await invoke('server_certificate', { base, action, fingerprint })
+  if (
+    result.base !== base ||
+    typeof result.trusted !== 'boolean' ||
+    ((result.trusted || action === 'probe' || result.fingerprint !== '') &&
+      !/^[a-f0-9]{64}$/.test(result.fingerprint))
+  )
+    throw Error('invalid_response')
+  return result
+}
 export async function request(
   base: string,
   action: Action,
   payload: Form = {},
 ): Promise<Snapshot | null> {
-  if (import.meta.env.MODE === 'showcase' && demo)
+  if (import.meta.env.MODE === 'showcase' && demo) {
+    if (action !== 'disconnect' && ipOrigin(base) && !(await certificate(base, 'probe')).trusted)
+      throw Error('certificate_untrusted')
     return (await import('./sample')).device(base, action, payload)
+  }
   return invoke('device', { base, action, payload })
 }
-export async function manage(base: string, path: string, method: string, body: unknown): Promise<Reply> {
-  if (import.meta.env.MODE === 'showcase' && demo)
+export async function manage(
+  base: string,
+  path: string,
+  method: string,
+  body: unknown,
+): Promise<Reply> {
+  if (import.meta.env.MODE === 'showcase' && demo) {
+    if (ipOrigin(base) && !(await certificate(base, 'probe')).trusted)
+      throw Error('certificate_untrusted')
     return (await import('./sample')).consoleCall(base, path, method, body)
+  }
   return invoke('admin', { base, path, method, body })
 }
 export async function copy(ip: string) {
@@ -108,11 +147,17 @@ export const lock = async () => {
 }
 export const on = (event: string, callback: () => void) => listen(event, callback)
 const messages: Record<string, string> = {
-  invalid_server: '请填写完整地址，只包含协议、主机和端口。',
+  invalid_server: '请填写 IP 和端口或完整的 HTTPS 地址，不含路径。',
   invalid_name: '服务器名称不能超过 40 个字符。',
   duplicate_server: '此地址已保存，请在服务器列表中选择对应的服务器。',
   server_limit: '最多可添加 12 台服务器，请先移除不再使用的服务器。',
   insecure_server: '远程服务器需要 HTTPS 地址。',
+  certificate_untrusted: '尚未信任此服务器的证书，请先核对指纹。',
+  certificate_changed: '服务器证书与已保存的指纹不符，已停止连接。请先联系管理员核实。',
+  certificate_expired: '证书已过期或尚未生效，请核对系统时间并联系管理员。',
+  certificate_busy: '客户端正在同步或切换服务，请稍后重试。',
+  certificate_storage: '无法读写已信任的证书，请检查 Windows 凭据管理器。',
+  config_origin_mismatch: 'IP 直连时，下发地址必须与设备接入地址使用相同的 IP 和端口。',
   wrong_device_server: '请使用设备接入地址，或确认服务器已升级。',
   wrong_admin_server: '请填写独立的管理面板地址。',
   invalid_registration_password: '报到密码不正确，请重新输入。',
@@ -143,6 +188,8 @@ const messages: Record<string, string> = {
   picker_failed: '无法打开文件夹选择器，请重试或按说明手动导入。',
   core_link: '无法打开浏览器，请使用 README.md 中的官方发布链接。',
   core_start: '内核未能启动，请检查运行目录权限。',
+  core_admin_required: '创建 Windows 虚拟网卡需要管理员权限。请完全退出 Orbit，重新启动并确认 Windows 授权提示。',
+  ip_gateway: '无法启动本机加密连接。请退出 Orbit 后重试，并检查程序文件和本机回环访问权限。',
   autostart: '无法修改开机启动设置。',
   service_stopped: '后台服务已停止，请在设置中恢复服务。',
   service_handover_pending:

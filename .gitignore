@@ -37,3 +37,9 @@ deploy/relay-*.json
 !release/materials/0.8.0/THIRD-PARTY-NOTICES.zip
 !release/materials/0.9.0/THIRD-PARTY-NOTICES.zip
 !release/materials/0.10.0/THIRD-PARTY-NOTICES.zip
+!release/materials/0.11.1/THIRD-PARTY-NOTICES.zip
+!release/materials/0.11.2/THIRD-PARTY-NOTICES.zip
+!release/materials/0.11.3/THIRD-PARTY-NOTICES.zip
+
+!release/materials/0.11.4/THIRD-PARTY-NOTICES.zip
+!release/materials/0.11.5/THIRD-PARTY-NOTICES.zip

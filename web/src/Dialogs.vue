@@ -62,6 +62,7 @@ const title = {
   device: '设备设置',
   block: d?.blocked ? '解除拉黑' : '拉黑设备',
   grant: d?.admin ? '取消管理权限' : '设为管理员设备',
+  'reset-admin': '重置管理员初始密码',
   delete: '删除房间',
   remove: '移出房间',
   rule: ui.rule === -1 ? '添加规则' : '修改规则',
@@ -208,6 +209,7 @@ function submit() {
         d.blocked ? '已解除拉黑' : '设备已拉黑'
       )
     if (ui.modal === 'grant') return save('devices/' + d.id, 'PATCH', { admin: !d.admin }, '管理权限已更新')
+    if (ui.modal === 'reset-admin') return save('devices/' + d.id, 'PATCH', { reset_admin_password: true }, '管理员初始密码已重置')
     if (ui.modal === 'remove' && r)
       return save('rooms/' + r.id + '/members/' + d.id, 'DELETE', undefined, '已移出，正在撤销访问权限')
   }
@@ -226,7 +228,7 @@ const bucket = (status: string) =>
     ? '已运行'
     : ['offline', 'disabled'].includes(status)
       ? '离线或关闭'
-      : ['unknown', 'ip_mismatch'].includes(status)
+      : ['unknown', 'ip_mismatch', 'ip_unassigned'].includes(status)
         ? '异常或未知'
         : '处理中'
 const results = computed(() =>
@@ -445,11 +447,14 @@ const results = computed(() =>
               <Plus />
               分配房间
             </button>
-            <button v-if="!d.blocked" type="button" class="btn" @click="open('grant', '', d.id)">
+            <button v-if="!d.blocked && ui.owner" type="button" class="btn" @click="open('grant', '', d.id)">
               <ShieldCheck />
               {{ d.admin ? '取消管理员' : '设为管理员' }}
             </button>
-            <button class="btn danger" type="button" @click="open('block', '', d.id)">
+            <button v-if="d.admin && !d.blocked && ui.owner" type="button" class="btn" @click="open('reset-admin', '', d.id)">
+              <ShieldCheck />{{ d.admin_credential_state === 'uninitialized' ? '生成独立初始密码' : '重置管理员密码' }}
+            </button>
+            <button v-if="!d.admin || ui.owner" class="btn danger" type="button" @click="open('block', '', d.id)">
               <component :is="d.blocked ? Undo2 : Ban" />
               {{ d.blocked ? '解除拉黑' : '拉黑' }}
             </button>

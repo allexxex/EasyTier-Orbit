@@ -73,7 +73,7 @@ async function change() {
         确认新密码
         <input type="password" name="confirmation" required autocomplete="new-password" :disabled="ui.busy" />
       </label>
-      <small>新密码需 12 到 72 个 UTF-8 字节。保存后所有管理员会话和未使用的中继接入码都会失效。设备报到密码不变。</small>
+      <small>新密码需 12 到 72 个 UTF-8 字节。{{ ui.owner ? '保存后所有管理会话和未使用的中继接入码失效。' : '保存后仅该设备的管理会话失效。' }} 设备报到密码不变。</small>
       <p v-if="failure" role="alert" class="danger">{{ failure }}</p>
       <div class="row flow">
         <button class="btn primary" :disabled="ui.busy">保存并重新登录</button>

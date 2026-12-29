@@ -87,6 +87,7 @@ FunctionEnd
 !macro RemoveOwnedFiles
   !include "remove.nsh"
   RMDir "$INSTDIR\notices"
+  RMDir "$INSTDIR\bundled-core"
 !macroend
 
 ; Only an interactive install may offer links. Never launch a downloaded binary.
@@ -196,6 +197,7 @@ Section "Uninstall"
   !insertmacro PlainDirectory "$LOCALAPPDATA\Programs"
   !insertmacro PlainDirectory "$INSTDIR"
   !insertmacro PlainDirectory "$INSTDIR\notices"
+  !insertmacro PlainDirectory "$INSTDIR\bundled-core"
   SetOutPath "$TEMP"
   ClearErrors
   Delete "$INSTDIR\${APP}"

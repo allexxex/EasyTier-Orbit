@@ -64,7 +64,7 @@ def _empty_hub():
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
         con.execute("PRAGMA trusted_schema=OFF")
         con.execute("PRAGMA query_only=ON")
-        require(con.execute("PRAGMA user_version").fetchone() == (2,), "publish_unknown_schema")
+        require(con.execute("PRAGMA user_version").fetchone() in ((2,), (3,)), "publish_unknown_schema")
         for table in ("rooms", "devices", "memberships", "revocations"):
             require(not con.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone(),
                     "publish_existing_" + table)
@@ -94,7 +94,8 @@ def _env(name):
 
 def _changes(old, new, cert, key):
     release = ctl.verify_site(old)
-    require(ctl.VERSION in ("0.10.0","0.10.1","0.11.0") and _read(release / "VERSION").strip() in (b"0.10.0",b"0.10.1",b"0.11.0"),
+    versions = ("0.10.0", "0.10.1", "0.11.0", "0.11.1", "0.11.2", "0.11.4", "0.11.5")
+    require(ctl.VERSION in versions and _read(release / "VERSION").strip().decode("ascii") in versions,
             "publish_wrong_version")
     require(not os.path.lexists(ctl.OPT / "previous"), "publish_existing_upgrade")
     config = ctl.ETC

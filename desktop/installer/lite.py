@@ -16,7 +16,15 @@ NSIS_PIN = "c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1"
 FILES = ("easytier-orbit.exe", "Import-Core.ps1", "README.md",
          "notices/THIRD-PARTY-NOTICES.zip", "notices/vue.txt", "notices/lucide-vue.txt",
          "notices/fontsource-variable-inter.txt", "notices/tauri-api-MIT.txt",
-         "notices/tauri-api-APACHE.txt")
+         "notices/tauri-api-APACHE.txt",
+         "bundled-core/easytier-core.exe",
+         "bundled-core/wintun.dll",
+         "notices/EasyTier-2a1d058-source.tar.gz",
+         "notices/EasyTier-Bundled-README.txt",
+         "notices/EasyTier-Bundled-SHA256SUMS",
+         "notices/EasyTier-GPL-3.0.txt",
+         "notices/EasyTier-LGPL-3.0.txt",
+         "notices/EasyTier-Wintun-LICENSE.txt")
 LICENSES = {"notices/nsis.txt": "COPYING", "notices/nsis-modern-ui-2.txt": "Docs/Modern UI 2/License.txt"}
 
 
@@ -48,6 +56,7 @@ def build(nsis, output):
         tools = work / "nsis-3.11"
         payload = work / "payload"
         (payload / "notices").mkdir(parents=True)
+        (payload / "bundled-core").mkdir()
         with zipfile.ZipFile(portable) as z:
             if sorted(z.namelist()) != sorted("EasyTier-Orbit/" + n for n in FILES):
                 raise ValueError("unexpected portable archive")

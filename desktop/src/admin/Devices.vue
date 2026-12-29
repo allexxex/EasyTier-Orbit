@@ -19,6 +19,7 @@ const props = defineProps<{
   devices: AdminDevice[]
   rooms: AdminRoom[]
   busy: boolean
+  owner: boolean
   mutate: Mutation
 }>()
 const search = ref('')
@@ -59,7 +60,7 @@ const shown = computed(() => {
 
 const modal = ref<HTMLDialogElement>()
 const edit = ref<AdminDevice>()
-const mode = ref<'note' | 'admin' | 'blocked' | 'assign'>('note')
+const mode = ref<'note' | 'admin' | 'blocked' | 'assign' | 'reset'>('note')
 const note = ref('')
 const roomId = ref('')
 const error = ref('')
@@ -69,7 +70,7 @@ const grantTitle = computed(() => (edit.value?.admin ? '取消管理员权限' :
 const blockTitle = computed(() => (edit.value?.blocked ? '解除拉黑' : '拉黑设备'))
 const title = computed(
   () =>
-    ({ note: '设备详情', admin: grantTitle.value, blocked: blockTitle.value, assign: '分配房间' })[
+    ({ note: '设备详情', admin: grantTitle.value, blocked: blockTitle.value, assign: '分配房间', reset: '重置管理员初始密码' })[
       mode.value
     ],
 )
@@ -93,6 +94,7 @@ const canSubmit = computed(() => {
   if (props.busy || !current.value || !edit.value) return false
   if (mode.value === 'assign') return available.value.some((r) => r.id === roomId.value)
   if (mode.value === 'admin' && observing.value && !edit.value.admin) return false
+  if ((mode.value === 'admin' || mode.value === 'reset') && !props.owner) return false
   return mode.value !== 'note' || changed.value
 })
 function select(action: typeof mode.value) {
@@ -121,7 +123,7 @@ async function save() {
   const ok =
     mode.value === 'assign'
       ? await props.mutate('rooms/' + roomId.value + '/members/' + d.id, 'PUT', { role: 'member' })
-      : await props.mutate('devices/' + d.id, 'PATCH', {
+      : await props.mutate('devices/' + d.id, 'PATCH', mode.value === 'reset' ? { reset_admin_password: true } : {
           [mode.value]: mode.value === 'note' ? note.value.trim() : !d[mode.value],
         })
   if (ok) modal.value?.close()
@@ -186,8 +188,8 @@ async function save() {
         <small v-if="assigned(d.id).length > 1">+{{ assigned(d.id).length - 1 }}</small>
       </span>
       <small v-else>{{ d.blocked ? '—' : '待分配' }}</small>
-      <span v-if="d.admin" class="device-admin"><ShieldCheck />管理员</span
-      ><span v-else>普通设备</span>
+      <span v-if="d.admin" class="device-admin"><ShieldCheck />管理员</span>
+      <span v-else>普通设备</span>
       <ChevronRight class="device-go" />
     </button>
     <p v-if="!shown.length" class="no-devices">
@@ -222,6 +224,7 @@ async function save() {
         </span>
       </div>
       <template v-if="mode === 'note'">
+        <p v-if="edit.admin && edit.admin_credential_state !== 'ready'" class="hint">{{ edit.admin_credential_state === 'uninitialized' ? '独立密码待初始化' : '初始密码待修改' }}</p>
         <p class="stamp">
           上次在线
           {{
@@ -274,11 +277,15 @@ async function save() {
           <button
             type="button"
             class="option"
+            v-if="owner"
             data-testid="device-grant"
             :disabled="busy || changed"
             @click="select('admin')"
           >
             <component :is="edit.admin ? ShieldOff : ShieldCheck" />{{ grantTitle }}<ChevronRight />
+          </button>
+          <button v-if="owner && edit.admin" type="button" class="option" :disabled="busy || changed" @click="select('reset')">
+            <ShieldCheck />{{ edit.admin_credential_state === 'uninitialized' ? '生成独立初始密码' : '重置初始密码' }}<ChevronRight />
           </button>
         </template>
         <button
@@ -302,6 +309,7 @@ async function save() {
         </label>
         <p v-else class="hint">暂时没有这台设备可加入的房间。</p>
       </template>
+      <p v-else-if="mode === 'reset'" class="hint">重置将使该设备旧密码及管理会话失效，并生成一个仅显示一次的新初始密码。</p>
       <p v-else-if="mode === 'admin'" class="hint">
         {{
           edit.admin

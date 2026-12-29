@@ -16,7 +16,15 @@ $hash=(Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
 if ((Get-Content -LiteralPath (Join-Path $release 'SHA256SUMS') -Raw).Trim() -cne "$hash  $name") { throw 'Bad digest' }
 $expected=@('easytier-orbit.exe','Import-Core.ps1','README.md','notices/THIRD-PARTY-NOTICES.zip',
     'notices/vue.txt','notices/lucide-vue.txt','notices/fontsource-variable-inter.txt',
-    'notices/tauri-api-MIT.txt','notices/tauri-api-APACHE.txt') | ForEach-Object { "EasyTier-Orbit/$_" }
+    'notices/tauri-api-MIT.txt','notices/tauri-api-APACHE.txt',
+    'bundled-core/easytier-core.exe',
+    'bundled-core/wintun.dll',
+    'notices/EasyTier-2a1d058-source.tar.gz',
+    'notices/EasyTier-Bundled-README.txt',
+    'notices/EasyTier-Bundled-SHA256SUMS',
+    'notices/EasyTier-GPL-3.0.txt',
+    'notices/EasyTier-LGPL-3.0.txt',
+    'notices/EasyTier-Wintun-LICENSE.txt') | ForEach-Object { "EasyTier-Orbit/$_" }
 $zip=[IO.Compression.ZipFile]::OpenRead($archive)
 try {
     if (Compare-Object -ReferenceObject $expected -DifferenceObject @($zip.Entries.FullName) -CaseSensitive) { throw 'ZIP contains unexpected or missing entries' }
@@ -48,7 +56,7 @@ try {
     }.GetEnumerator()) {
         if ((Get-FileHash -LiteralPath (Join-Path $desktop $pair.Value)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $app $pair.Key)).Hash) { throw 'Extracted bytes differ from build' }
     }
-    Write-Output "PASS ZIP digest, exact 9-file allowlist and extracted bytes $hash"
+    Write-Output "PASS ZIP digest, exact 17-file allowlist and extracted bytes $hash"
 
     $source=[IO.Directory]::CreateDirectory((Join-Path $temp 'source with spaces')).FullName
     $target=Join-Path $app 'core'

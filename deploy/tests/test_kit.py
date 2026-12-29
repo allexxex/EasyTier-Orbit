@@ -35,7 +35,7 @@ class KitTests(unittest.TestCase):
             files = (pack.FILES - pack.BINARIES) | {
                 "Copy-Hub-Command.cmd", "Copy-Relay-Command.cmd", "quick.py", "standalone.py",
                 "START.zh-CN.txt", "INSTALL.zh-CN.md", "README.md", "LEGACY.zh-CN.md",
-                "hub.py", "hub.example.json", "promote.py", "upstream.py", "migrate.py"}
+                "hub.py", "hub.example.json", "promote.py", "upstream.py", "migrate.py", "hub_update.py"}
             for name in files:
                 (root / name).write_bytes((pack.ROOT / name).read_bytes())
             for name in pack.BINARIES:

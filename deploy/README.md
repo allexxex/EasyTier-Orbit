@@ -1,6 +1,8 @@
-# EasyTier Orbit 0.11.0 · Linux 部署手册
+# EasyTier Orbit 0.11.5 · Linux 部署手册
 
 ## 一键安装
+
+无域名时可保留自签证书，按[IP 直连步骤](INSTALL.zh-CN.md#无域名直接用-ip)连接。双端口管理端 0.11.0 与此方式兼容，客户端需为 0.11.1 或更新版本。
 
 新装请先看[双脚本安装与配置](INSTALL.zh-CN.md)。在 Debian 13 x86_64 管理机执行 `bash /root/install-orbit.sh`，仅需选择 Web 管理端口与设备接入端口。管理端启动后，在「全局设置」添加中继，在每台目标中继机执行 `bash /root/install-relay.sh`。同一台服务器可各安装一套。
 
@@ -25,8 +27,8 @@
 ```bash
 umask 077
 sha256sum --ignore-missing -c SHA256SUMS
-tar --no-same-owner --no-same-permissions -xzf et-orbit-0.11.0-linux-amd64.tar.gz
-cd et-orbit-0.11.0-linux-amd64
+tar --no-same-owner --no-same-permissions -xzf et-orbit-0.11.5-linux-amd64.tar.gz
+cd et-orbit-0.11.5-linux-amd64
 python3 -IB orbitctl.py --version
 cp hub.example.json site.json
 python3 -IB orbitctl.py plan --config site.json
@@ -53,6 +55,26 @@ python3 -IB orbitctl.py plan --config site.json
 Orbit 自 0.6.0 起支持 `relay_transport`。0.5.0 安装包请使用随包提供的旧示例。首次安装主控时读取此默认值，之后可在管理端的新房间设置里选择「仅用 TCP 连接中继」。保存开关不会删除 UDP 地址，关闭后新建房间重新使用完整列表。开启前请确认列表中每一个主机和端口都有对应的 TCP 地址。已有房间保留创建时的地址，升级不会重写现场配置。独立中继的监听、映射、互连方式以及房间端口授权均不随此字段变化。
 
 多中继且各 TCP 入口均可达时，可选 `tcp`，减少中继进程退出后等待 UDP 链路失效的时间。游戏继续使用原生 UDP。此选项只控制连接中继的协议。实验性游戏适配器 `orbit-udp` 未随本包分发或启用。切换时可能出现短暂停顿与 UDP 丢包。只有一台中继时没有备用路径。如果中继仅支持 UDP，或实际线路丢包较多，请评估保留双协议。TCP 承载遇到丢包可能增加排队延迟。线路静默中断时不保证立即切换。
+
+## 0.11.5 管理员凭证升级
+
+升级前备份管理服务数据库与配置。新版数据库 schema 3，旧程序不应直接操作升级后的数据库；若需回滚，必须恢复升级前的完整备份。部署时的管理员密码保留为服务器所有者应急凭证（不要分发给普通管理员）。旧有管理员设备不共享或继承这个密码：所有者登录后在设备管理中为其生成独立初始密码。新管理员授权自动生成一个随机初始密码，仅显示一次；首次登录必须修改。密码以 bcrypt 哈希保存，撤销权限或重置仅使对应设备管理会话失效。原有设备报到密码、房间及中继配置保持不变。管理端与客户端应同时更新至 0.11.5；原有独立中继不需更改协议。
+
+## 主控与 Web 面板自动更新（0.11.5 起）
+
+先将主控手动升级到 0.11.5 或更新的兼容版本。独立中继的安装/更新不受影响。自动更新默认关闭，只能由服务器 root 开启：
+
+```bash
+cd /opt/et-orbit/current
+python3 -IB orbitctl.py update-enable --apply             # 仅稳定发行版
+python3 -IB orbitctl.py update-enable --preview --apply   # 可选：包括测试候选版
+python3 -IB orbitctl.py update-status
+python3 -IB orbitctl.py update-check
+python3 -IB orbitctl.py update-now --apply
+python3 -IB orbitctl.py update-disable --apply
+```
+
+定时器按服务器本地时间每日 04:15 后随机延迟不超过 30 分钟，网络失败不影响旧版本。只有固定 GitHub 仓库、通过内置 Ed25519 公钥验证的清单、相符的 SHA-256 和大小、严格较新版本与兼容 schema/部署格式才能切换。稳定通道不安装 GitHub 预发布。若已启用预发布通道，稳定或更高的候选版均可安装。更新会短暂停止本套主控、备份并启动新版；同 schema 健康检查失败自动切回旧版。Web 管理面板显示状态，不允许用 HTTP 调用执行 root 安装。诊断：`journalctl -u et-orbit-update.service -n 50`。下游跨数据库结构变更一律走人工备份/升级；旧版 0.11.2 与新 schema 3 不可直接互相降级。
 
 ## 安装与登录
 

@@ -8,6 +8,7 @@ export type AdminDevice = {
   note: string
   platform: string
   admin: boolean
+  admin_credential_state?: string
   blocked: boolean
   last_seen: string | null
   created_at: string
@@ -50,6 +51,7 @@ export type AdminRoom = {
 }
 export type Audit = { id: number; at: string; actor: string; action: string; target: string }
 export type Settings = {
+  hub_update?: { version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number }
   relay_maintenance?: string[]
   relay_maintenance_revision?: string
   relay_status?: RelayObservation[]
@@ -77,7 +79,13 @@ export type Mutation = (
   body?: unknown,
 ) => Promise<boolean>
 export const errors: Record<string, string> = {
-  unauthorized: '管理员密码不正确',
+  unauthorized: '管理员账号或密码不正确；请确认本机已被分配独立凭证。',
+  admin_device_required: '请先连接设备接入地址并完成报到，或使用服务器所有者入口。',
+  admin_password_not_saved: '没有可用的已保存密码，请手动登录。',
+  admin_password_change_required: '首次登录必须修改初始密码。',
+  invalid_admin_password: '新密码应为 12–72 字节，且不能与旧密码相同。',
+  wrong_current_password: '当前密码不正确。',
+  admin_not_assigned: '该设备尚未获得管理员权限。',
   forbidden: '无权执行此操作，请检查设备权限和房间状态',
   rate_limited: '操作过于频繁，请稍后再试',
   invalid_json: '请检查表单内容及数字格式',

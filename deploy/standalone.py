@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing, contextmanager, ExitStack
 import getpass
+from hashlib import sha256
 from http.client import HTTPSConnection
 import json
 import os
@@ -52,6 +53,7 @@ def options(argv):
     source.add_argument("--rollback", action="store_true", help="恢复上一次保存的中继配置")
     p.add_argument("--update", action="store_true", help="更新已安装中继配置，会重启本节点")
     p.add_argument("--code-file", type=Path, help="仅限 --claim，接入码文件（root，0600）")
+    p.add_argument("--fingerprint", help="通过 IPv4 领取时，指定管理机终端给出的完整 SHA-256 证书指纹")
     p.add_argument("--port", type=int, help="覆盖内部 TCP 和 UDP 端口，默认采用面板值")
     p.add_argument("--rpc-port", type=int, help="本地回环 RPC 端口，默认 21112")
     p.add_argument("--upstream", type=Path, help="原版 EasyTier 组件目录或官方 ZIP")
@@ -60,6 +62,9 @@ def options(argv):
     a = p.parse_args(argv)
     require(a.code_file is None or a.claim, "code_file_requires_claim")
     require(a.claim is None or a.claim and not a.offline, "claim_requires_https")
+    if a.fingerprint is not None:
+        require(a.claim, "fingerprint_requires_claim")
+        a.fingerprint = claim_fingerprint(a.claim, a.fingerprint)
     if a.port is not None:
         port(a.port)
     if a.rpc_port is not None:
@@ -88,6 +93,10 @@ def wizard(a):
         a.profile = Path(ask("管理员下载的本机中继配置文件", str(DEFAULT_PROFILE)))
     elif method == "2":
         a.claim = ask("设备接入 HTTPS 地址，含外部端口")
+        if re.fullmatch(r"[0-9.]+", device_host(a.claim)):
+            value = ask("自签证书请粘贴管理机终端的完整 SHA-256 指纹，使用公共可信证书才直接回车")
+            if value:
+                a.fingerprint = claim_fingerprint(a.claim, value)
     else:
         raise Problem("cancelled")
     if a.port is None:
@@ -141,12 +150,48 @@ def read_code(path):
     return code
 
 
-def claim(origin, code):
+def claim_fingerprint(origin, value):
+    require(re.fullmatch(r"[0-9.]+", device_host(origin)), "fingerprint_requires_ipv4")
+    digest = value.replace(":", "").replace(" ", "").lower()
+    require(re.fullmatch(r"[0-9a-f]{64}", digest), "expected_full_sha256")
+    return digest
+
+
+def check_leaf(conn, fingerprint):
+    # Never allow HTTPConnection.send to reconnect after we check the leaf.
+    conn.auto_open = False
+    conn.connect()
+    leaf = conn.sock.getpeercert(binary_form=True)
+    require(leaf and secrets.compare_digest(sha256(leaf).hexdigest(), fingerprint),
+            "certificate_fingerprint_mismatch")
+    return leaf
+
+
+def claim(origin, code, fingerprint=None):
     host = device_host(origin)
-    tls = ssl.create_default_context()
+    number = urlsplit(origin).port or 443
+    if fingerprint is None:
+        tls = ssl.create_default_context()
+    else:
+        fingerprint = claim_fingerprint(origin, fingerprint)
+        # Only the discovery handshake skips CA validation. Never send HTTP
+        # data on this socket. Trust comes from the operator's independent pin.
+        probe = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        probe.minimum_version = ssl.TLSVersion.TLSv1_2
+        probe.check_hostname = False
+        probe.verify_mode = ssl.CERT_NONE
+        with closing(HTTPSConnection(host, number, timeout=15, context=probe)) as discovery:
+            leaf = check_leaf(discovery, fingerprint)
+        # Validate time and server purpose via OpenSSL, even for a self-signed
+        # leaf issued before the NAT address was known. No global trust change.
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.check_hostname = False
+        tls.load_verify_locations(cadata=leaf)
+        tls.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
-    # No redirects, proxy variables, credentials in URLs or unverified TLS.
-    with closing(HTTPSConnection(host, urlsplit(origin).port or 443, timeout=15, context=tls)) as conn:
+    with closing(HTTPSConnection(host, number, timeout=15, context=tls)) as conn:
+        if fingerprint is not None:
+            check_leaf(conn, fingerprint)
         conn.request("POST", "/api/relay/claim", body=json.dumps({"code": code}).encode(),
                      headers={"Content-Type": "application/json", "Accept": "application/json"})
         response = conn.getresponse()
@@ -431,7 +476,7 @@ def execute(a, interactive, before):
     require(ctl.old() == before, "original_service_state_changed")
     recovery = None
     if a.claim:
-        plan = claim(a.claim, read_code(a.code_file))
+        plan = claim(a.claim, read_code(a.code_file), a.fingerprint)
         recovery = Path("/root") / ("et-orbit-recovery-" + secrets.token_hex(8) + ".json")
         ctl.save(recovery, plan.conf)
         print("若后续失败，请使用 --profile", recovery, "重试。成功后自动移除该临时配置。")

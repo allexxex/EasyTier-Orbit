@@ -55,6 +55,7 @@ fn sanitize(input: &str) -> Result<Vec<u8>, ()> {
     let r: Report = serde_json::from_str(input).map_err(|_| ())?;
     if r.version != env!("CARGO_PKG_VERSION")
         || !(matches!(r.core.as_str(), "custom" | "unknown")
+            || r.core == crate::versions::BUNDLED_VERSION
             || crate::versions::official_version(&r.core))
         || !matches!(
             r.service.as_str(),

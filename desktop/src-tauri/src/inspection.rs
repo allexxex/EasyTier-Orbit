@@ -27,7 +27,7 @@ pub struct Report {
     endpoint: String,
 }
 
-fn elevated() -> Option<bool> {
+pub(crate) fn elevated() -> Option<bool> {
     let mut token = ptr::null_mut();
     let mut info = TOKEN_ELEVATION::default();
     let mut size = 0;
@@ -45,6 +45,48 @@ fn elevated() -> Option<bool> {
         );
         CloseHandle(token);
         (ok != 0).then_some(info.TokenIsElevated != 0)
+    }
+}
+
+// A logical core address is not proof of an operating-system interface.
+#[cfg(not(test))]
+pub(crate) fn verify_room_interfaces(data: &mut serde_json::Value) {
+    if let Some(local) = interfaces() {
+        mark_missing_interfaces(data, &local);
+    }
+}
+
+fn mark_missing_interfaces(data: &mut serde_json::Value, local: &[(Ipv4Addr, u8)]) {
+    let Some(rooms) = data["rooms"].as_array_mut() else {
+        return;
+    };
+    for room in rooms {
+        if room["status"] != "running" {
+            continue;
+        }
+        let Some(ip) = room["virtual_ip"]
+            .as_str()
+            .and_then(|raw| raw.parse::<Ipv4Addr>().ok())
+        else {
+            continue;
+        };
+        if !local
+            .iter()
+            .any(|(address, prefix)| *address == ip && *prefix == 24)
+        {
+            room["status"] = serde_json::json!("ip_unassigned");
+            room["latency_ms"] = serde_json::Value::Null;
+            room["peers"] = serde_json::Value::Null;
+            if let Some(members) = room["members"].as_array_mut() {
+                for member in members {
+                    if let Some(fields) = member.as_object_mut() {
+                        fields.remove("connection");
+                        fields.remove("relay_index");
+                        fields.remove("link_latency_ms");
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -201,5 +243,30 @@ mod tests {
             serde_json::to_value(&v).unwrap().as_object().unwrap().len(),
             6
         );
+    }
+}
+
+#[cfg(test)]
+mod local_address_tests {
+    use super::*;
+    #[test]
+    fn absent_or_wrong_prefix_does_not_claim_connected() {
+        let mut data = serde_json::json!({"rooms":[
+            {"status":"running","virtual_ip":"10.72.1.1","latency_ms":12,"peers":1,"members":[{"connection":"relay","relay_index":1,"link_latency_ms":12}]},
+            {"status":"running","virtual_ip":"10.72.2.1","latency_ms":2},
+            {"status":"ip_mismatch","virtual_ip":"10.72.3.1"}
+        ]});
+        mark_missing_interfaces(
+            &mut data,
+            &[
+                (Ipv4Addr::new(10, 72, 1, 1), 32),
+                (Ipv4Addr::new(10, 72, 2, 1), 24),
+            ],
+        );
+        assert_eq!(data["rooms"][0]["status"], "ip_unassigned");
+        assert!(data["rooms"][0]["latency_ms"].is_null());
+        assert!(data["rooms"][0]["members"][0].get("connection").is_none());
+        assert_eq!(data["rooms"][1]["status"], "running");
+        assert_eq!(data["rooms"][2]["status"], "ip_mismatch");
     }
 }

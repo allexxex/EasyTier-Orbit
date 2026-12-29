@@ -302,7 +302,7 @@ async function confirm() {
         <div class="check">
           <div>
             <strong>EasyTier 官方发布</strong>
-            <small>GitHub · Windows x86_64</small>
+            <small>已签名镜像（若配置）或 GitHub · Windows x86_64</small>
           </div>
           <button
             class="outline"
@@ -347,7 +347,7 @@ async function confirm() {
         <div class="automatic">
           <div>
             <strong>自动检查内核更新</strong>
-            <small>每 24 小时检查一次，仅提示可用版本。</small>
+            <small>每 24 小时检查一次，默认只提示。</small>
           </div>
           <button
             class="switch"
@@ -360,6 +360,10 @@ async function confirm() {
           >
             <i />
           </button>
+        </div>
+        <div class="automatic">
+          <div><strong>自动更新内核</strong><small>仅下载可验证的新版稳定内核；所有服务器断开时切换，保留上一版。</small></div>
+          <button class="switch" role="switch" :aria-checked="core.autoApply" aria-label="自动更新内核" :disabled="core.busy" data-testid="core-auto-apply" @click="core.toggleAutoApply"><i /></button>
         </div>
       </template>
     </template>

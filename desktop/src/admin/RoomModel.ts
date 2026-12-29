@@ -31,6 +31,7 @@ export const memberStates: Record<string, string> = {
   offline: '离线',
   disabled: '已关闭',
   ip_mismatch: 'IP 异常',
+  ip_unassigned: '等待虚拟地址',
   unknown: '状态未知',
 }
 export const running = (r: AdminRoom) => r.members.filter((m) => m.status === 'running').length

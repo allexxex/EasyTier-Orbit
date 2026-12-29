@@ -140,6 +140,49 @@ class NodeTests(unittest.TestCase):
                 node.claim("https://room.example.org", key)
         self.assertNotIn(key, self.log.getvalue())
 
+    def test_ip_claim_requires_full_out_of_band_pin(self):
+        origin = "https://192.0.2.8:34567"
+        pin = "ab" * 32
+        args = node.options(["--claim", origin, "--fingerprint", ":".join(["AB"] * 32)])
+        self.assertEqual(args.fingerprint, pin)
+        for argv in (["--fingerprint", pin], ["--claim", origin, "--fingerprint", pin[:63]],
+                     ["--claim", "https://host", "--fingerprint", pin]):
+            with self.assertRaises(Problem):
+                node.options(argv)
+        self.mock(node, "check_fresh")
+        self.mock(node, "verified_files")
+        with patch("builtins.input", side_effect=["2", origin, pin, "", ""]):
+            self.execute(node.options([]), interactive=True)
+        self.http.assert_not_called()
+        self.getpass.assert_not_called()
+
+    def test_ip_claim_pins_the_actual_socket_before_sending_code(self):
+        origin = "https://192.0.2.8:34567"
+        leaf = b"test leaf"
+        expected = node.sha256(leaf).hexdigest()
+        code = "7" * 64
+        for a, b in ((b"wrong", leaf), (leaf, b"swapped"), (leaf, leaf)):
+            probe, conn = Mock(), Mock()
+            self.http.side_effect = [probe, conn]
+            probe.sock.getpeercert.return_value = a
+            conn.sock.getpeercert.return_value = b
+            with patch.object(ssl, "SSLContext") as factory:
+                if a != leaf or b != leaf:
+                    with self.assertRaisesRegex(Problem, "certificate_fingerprint_mismatch"):
+                        node.claim(origin, code, expected)
+                    conn.request.assert_not_called()
+                else:
+                    reply = conn.getresponse.return_value
+                    reply.status = 200
+                    reply.headers.get_content_type.return_value = "application/json"
+                    reply.read.return_value = raw()
+                    node.claim(origin, code, expected)
+                    factory.return_value.load_verify_locations.assert_called_once_with(cadata=leaf)
+                    self.assertFalse(conn.auto_open)
+                    conn.request.assert_called_once()
+            probe.request.assert_not_called()
+        self.assertNotIn(code, self.log.getvalue())
+
     def test_preview_and_cancel_do_not_consume_code(self):
         self.mock(node, "check_fresh")
         self.mock(node, "verified_files")

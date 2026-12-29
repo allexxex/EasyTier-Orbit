@@ -25,10 +25,12 @@ def options(argv):
     p.add_argument("--admin-port", type=int, help="管理面板 HTTPS 监听端口")
     p.add_argument("--device-port", type=int, help="报到与下发 HTTPS/WSS 监听端口")
     p.add_argument("--offline", action="store_true", help="只使用已有组件或原版 ZIP")
+    p.add_argument("--auto-update", action="store_true", help="首次安装完成后启用签名稳定版自动更新")
     p.add_argument("--upstream", type=Path, help="原版 Linux x86_64 2.6.4 ZIP 或解压目录的绝对路径")
     a = p.parse_args(argv)
     require(not a.status or (a.admin_port is None and a.device_port is None and not a.upstream
-                             and not a.offline), "status_only")
+                             and not a.offline and not a.auto_update), "status_only")
+    require(not a.auto_update or a.apply,"auto_update_requires_apply")
     return a
 
 
@@ -90,12 +92,19 @@ def describe(p):
 
 def ready(p):
     print("将两个端口分别映射，使用 https://主机地址:管理外部端口 打开面板。")
-    if not (ctl.DATA/"rooms"/"gateway.pem").exists():
-        pem = (ctl.ETC/"cert.pem").read_text(encoding="ascii")
-        fingerprint = sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
-        print("初始自签证书 SHA-256",fingerprint)
-        print("请核对指纹，或用 SSH 本地转发至 127.0.0.1:"+str(p.ports["admin"])+" 的 HTTP 面板。")
-        print("请先在设置中导入受信任证书，再让设备报到。")
+    override = ctl.DATA/"rooms"/"gateway.pem"
+    initial = not os.path.lexists(override)
+    path = ctl.ETC/"cert.pem" if initial else override
+    require(ctl.plain(path) and path.stat().st_size <= 128*1024, "invalid_gateway_certificate")
+    # gateway.pem contains both the certificate chain and a private key.
+    end = "-----END CERTIFICATE-----"
+    pem = path.read_text(encoding="ascii").split(end, 1)[0] + end
+    fingerprint = sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    print("初始自签证书 SHA-256" if initial else "当前证书 SHA-256", fingerprint)
+    if initial:
+        print("无域名可直接用 Orbit 0.11.1 或新版客户端连接 IP:设备外部端口。")
+        print("设备接入地址留空。首次连接请与上方指纹逐字核对，一致后再信任。")
+        print("浏览器请先核对证书，或用 SSH 本地转发至 127.0.0.1:"+str(p.ports["admin"])+" 的 HTTP 面板。")
     if (ctl.ETC/"first-login.json").is_file():
         print("仅在可信终端查看初始密码  cat /etc/et-orbit/first-login.json")
         print("admin 用于管理登录，registration 用于设备报到。修改后初始副本不会同步，请勿转发。")
@@ -110,8 +119,11 @@ def setup(a, before):
         require(all(n is None or str(n) == p.conf[role+"_listen"].split(":")[-1]
                     for n,role in ((a.admin_port,"admin"),(a.device_port,"device"))),
                 "installed_ports_differ")
-        ctl.verify_site(p)
+        current=ctl.verify_site(p)
         ctl.probe(p)
+        if a.auto_update:
+            import hub_update
+            hub_update.configure(p,current,True)
         print("[Orbit] PASS status" if a.status else "[Orbit] PASS already_installed_no_changes")
         describe(p)
         ready(p)
@@ -145,6 +157,9 @@ def setup(a, before):
     cert,key = bootstrap(ctl.SRC)
     require(ctl.old()==before,"original_service_state_changed")
     ctl.install(p,items,cert,key)
+    if a.auto_update:
+        import hub_update
+        hub_update.configure(p,ctl.verify_site(p),True)
     ctl.verify_site(p)
     ctl.probe(p)
     ready(p)

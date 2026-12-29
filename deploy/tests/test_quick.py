@@ -23,6 +23,26 @@ class Quick(TestCase):
         self.bind = stack.enter_context(patch.object(quick, "available", return_value=True))
         self.p = quick.plan(11211, 22020)
 
+    def test_reports_current_leaf_only_for_ip_setup(self):
+        with tempfile.TemporaryDirectory() as name, redirect_stdout(StringIO()) as output:
+            root = Path(name)
+            (root / "rooms").mkdir()
+            self.stack.enter_context(patch.object(ctl, "ETC", root))
+            self.stack.enter_context(patch.object(ctl, "DATA", root))
+            (root / "cert.pem").write_text(quick.ssl.DER_cert_to_PEM_cert(b"bootstrap"))
+            quick.ready(self.p)
+            self.assertIn(sha256(b"bootstrap").hexdigest(), output.getvalue())
+            self.assertIn("IP:", output.getvalue())
+            output.seek(0)
+            output.truncate()
+            (root / "rooms/gateway.pem").write_text(
+                quick.ssl.DER_cert_to_PEM_cert(b"leaf") +
+                quick.ssl.DER_cert_to_PEM_cert(b"issuer") + "PRIVATE TEST DATA")
+            quick.ready(self.p)
+            self.assertIn(sha256(b"leaf").hexdigest(), output.getvalue())
+            self.assertNotIn("PRIVATE TEST DATA", output.getvalue())
+            self.assertNotIn(sha256(b"bootstrap").hexdigest(), output.getvalue())
+
     def test_no_placeholder_origin_or_implicit_relay(self):
         p = self.p
         mesh = ctl.random_mesh(p)

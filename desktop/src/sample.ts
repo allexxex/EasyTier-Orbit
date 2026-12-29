@@ -1,9 +1,29 @@
 // In-memory fixtures. This module is only imported in the showcase build.
-import type { Action, Form, Reply, Room, Snapshot, UpdateAction, UpdateStatus } from './api'
+import type { Action, CertificateAction, Form, Reply, Room, Snapshot, UpdateAction, UpdateStatus } from './api'
 import type { AdminDevice, AdminRoom, Audit, Member, Role, Settings } from './admin/types'
 const now = () => new Date().toISOString()
 const ago = (n: number) => new Date(Date.now() - n * 60000).toISOString()
 const demoPass = 'orbit-demo'
+const trusted = new Map<string, string>()
+export function serverCertificate(base: string, action: CertificateAction, fingerprint: string) {
+  const shown = location.hash === '#replaced'
+    ? '15d408ee2111930572d4b985d699ada27ec67d885004eaab10bb12ac3459823a'
+    : 'e5f36482ad39fa81d0b63eaf9b862f7816a0829c024bb31e6adc12c253b90cd4'
+  const saved = trusted.get(base)
+  if (action === 'forget') {
+    if (!saved || fingerprint !== saved) throw Error('certificate_changed')
+    trusted.delete(base)
+    fixtures.delete(base)
+    if (unlocked === base) lockConsole()
+  } else if (action !== 'status') {
+    if (saved && saved !== shown) throw Error('certificate_changed')
+    if (action === 'trust') {
+      if (fingerprint !== shown) throw Error('certificate_changed')
+      trusted.set(base, shown)
+    }
+  }
+  return { base, trusted: trusted.has(base), fingerprint: action === 'probe' ? shown : trusted.get(base) || '' }
+}
 const relayAddresses = (peers: string[]) => [
   ...new Set(peers.map((v) => new URL(v).host.toLowerCase())),
 ]

@@ -9,6 +9,7 @@ mod picker;
 mod runtime;
 mod service;
 mod shell;
+mod tls;
 mod tray;
 mod update;
 mod versions;
@@ -22,6 +23,13 @@ mod live_test;
 
 fn main() {
     let arg = std::env::args_os().nth(1);
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--ip-gateway")) {
+        std::process::exit(if engine::run_ip_gateway().is_ok() {
+            0
+        } else {
+            1
+        });
+    }
     if arg.as_deref() == Some(std::ffi::OsStr::new("--service")) {
         std::process::exit(
             if cfg!(feature = "installed") && service::host::dispatch() {

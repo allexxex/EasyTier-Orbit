@@ -1,9 +1,10 @@
 //! Only this module builds outbound HTTP requests. Never include reqwest
 //! errors, response bodies or the caller's input in an IPC error.
 use super::{Result, Service};
-use reqwest::{redirect::Policy, Client, Url};
+use crate::tls;
+use reqwest::{redirect::Policy, Client, ClientBuilder, Url};
 use serde_json::Value;
-use std::{net::IpAddr, time::Duration};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 
 fn loopback(url: &Url) -> bool {
     url.host_str()
@@ -96,32 +97,71 @@ impl Reply {
     }
 }
 
+fn builder() -> ClientBuilder {
+    Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(10))
+}
+
+// A connection belongs to one canonical origin and trust policy. Keep it
+// with the admin grant and across each registration transaction, including
+// token retirement, so an old bearer can never follow a trust change.
+#[derive(Clone)]
+pub(super) struct Connection {
+    pub base: String,
+    pub pin: Option<String>,
+    client: Client,
+    verifier: Option<Arc<tls::Verifier>>,
+}
+
 impl Service {
-    pub(super) fn client(&self) -> Result<Client> {
-        self.client
-            .get_or_init(|| {
-                Client::builder()
-                    .no_proxy()
-                    .redirect(Policy::none())
-                    .connect_timeout(Duration::from_secs(4))
-                    .timeout(Duration::from_secs(10))
-                    .build()
-                    .map_err(|_| "offline".to_owned())
-            })
-            .clone()
+    pub(super) fn connection(&self, base: &str, pin: Option<String>) -> Result<Connection> {
+        let (client, verifier) = if tls::address(base).is_some() {
+            let (config, verifier) = tls::ip_config(pin.as_deref())?;
+            let client = builder()
+                .http1_only()
+                .pool_max_idle_per_host(0)
+                .use_preconfigured_tls(config)
+                .build()
+                .map_err(|_| "offline")?;
+            (client, Some(verifier))
+        } else {
+            if pin.is_some() {
+                return Err("invalid_server".into());
+            }
+            let client = self
+                .client
+                .get_or_init(|| builder().build().map_err(|_| "offline".to_owned()))
+                .clone()?;
+            (client, None)
+        };
+        Ok(Connection {
+            base: base.to_owned(),
+            pin,
+            client,
+            verifier,
+        })
     }
 
+    pub(super) async fn connect(&self, base: &str) -> Result<Connection> {
+        let pin = self.vault.lock().await.pin(base)?;
+        self.connection(base, pin)
+    }
+}
+
+impl Connection {
     pub(super) async fn request(
         &self,
-        base: &str,
         method: &str,
         path: &str,
         token: Option<&str>,
         body: Value,
     ) -> Result<Reply> {
-        let mut request = self.client()?.request(
+        let mut request = self.client.request(
             method.parse().map_err(|_| "invalid_request")?,
-            format!("{base}/{path}"),
+            format!("{}/{path}", self.base),
         );
         if let Some(bearer) = token {
             request = request.bearer_auth(bearer);
@@ -129,7 +169,11 @@ impl Service {
         if !body.is_null() {
             request = request.json(&body);
         }
-        let mut response = request.send().await.map_err(|_| "offline")?;
+        let mut response = request.send().await.map_err(|_| {
+            self.verifier
+                .as_ref()
+                .map_or_else(|| "offline".to_owned(), |v| v.error())
+        })?;
         let status = response.status().as_u16();
         let cap = if path == "healthz" { 4096 } else { 16 << 20 };
         let mut bytes = Vec::new();
@@ -149,10 +193,8 @@ impl Service {
     }
 
     /// Validate the selected service before sending a password, hostname or ticket.
-    pub(super) async fn health(&self, base: &str, role: &str) -> Result<bool> {
-        let reply = self
-            .request(base, "GET", "healthz", None, Value::Null)
-            .await?;
+    pub(super) async fn health(&self, role: &str) -> Result<bool> {
+        let reply = self.request("GET", "healthz", None, Value::Null).await?;
         if reply.status == 429 {
             return Err("rate_limited".into());
         }
