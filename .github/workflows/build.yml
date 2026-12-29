@@ -1,0 +1,128 @@
+name: Build and pre-release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Web and Go checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@f53f5227a9e83886ab598c617f3c170fab62f0d3 # v6
+        with:
+          version: '12.28.0'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build the embedded admin UI
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+      - name: Test and build the control plane
+        working-directory: backend
+        run: |
+          go test -mod=readonly ./...
+          CGO_ENABLED=0 go build -mod=readonly ./cmd/...
+
+  portable:
+    name: Windows x64 portable
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_DIR: ${{ github.workspace }}\desktop\src-tauri\target\orbit-portable
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@f53f5227a9e83886ab598c617f3c170fab62f0d3 # v6
+        with:
+          version: '12.28.0'
+      - name: Check version and fetch locked dependencies
+        run: |
+          $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag does not match desktop version' }
+          pnpm --dir desktop install --frozen-lockfile
+          if ($LASTEXITCODE) { throw 'Dependency installation failed' }
+          rustup show active-toolchain
+          cargo fetch --manifest-path desktop/src-tauri/Cargo.toml --locked
+      - name: Build offline and test Rust
+        run: |
+          ./desktop/scripts/build.ps1
+          cargo test --locked --offline --release --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Check ZIP contents, checksums and import guards
+        run: ./desktop/tests/package.ps1 -ArchiveOnly
+      - name: Check update metadata and portable UI
+        working-directory: desktop
+        run: pnpm run test
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: orbit-windows-x64
+          path: |
+            desktop/release/*/EasyTier-Orbit-*-win-x64.zip
+            desktop/release/*/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish tagged pre-release
+    needs: [server, portable]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'allexxex/EasyTier-Orbit'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: orbit-windows-x64
+          path: out
+      - name: Verify exactly the expected portable package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./desktop/package.json").version')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
+          name="EasyTier-Orbit-$version-win-x64.zip"
+          notes="release/$GITHUB_REF_NAME.md"
+          test -s "$notes"
+          mapfile -t zips < <(find out -type f -name "$name")
+          test "${#zips[@]}" -eq 1
+          test "$(find out -type f | wc -l)" -eq 2
+          folder="$(dirname "${zips[0]}")"
+          (cd "$folder" && sha256sum "$name" | cmp - SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" "$folder/$name" "$folder/SHA256SUMS" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+            --title "EasyTier Orbit $GITHUB_REF_NAME · Windows x64" --notes-file "$notes"

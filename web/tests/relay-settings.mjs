@@ -1,0 +1,118 @@
+// Exercise the actual settings template and draft logic in memory, with no HTTP or browser.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { compileFunction } from 'node:vm'
+import ts from 'typescript'
+import * as Vue from 'vue'
+import { parse, compileScript } from 'vue/compiler-sfc'
+
+const read = (name) => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
+const modules = {
+  vue: { ...Vue, withDirectives: (node) => node }, // No DOM input bindings in this renderer.
+  '@lucide/vue': new Proxy({}, { get: () => 'svg' }),
+}
+function compile(source) {
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const exports = {}
+  compileFunction(outputText, ['require', 'exports'])((name) => {
+    if (name.endsWith('.webp')) return { default: name }
+    assert.ok(Object.hasOwn(modules, name), name)
+    return modules[name]
+  }, exports)
+  return exports
+}
+const model = (modules['./model'] = compile(read('model.ts')))
+const { example } = compile(read('sample.ts'))
+const settings = () => example('settings', 'GET')
+const ui = Vue.reactive({ page: 'settings', settings: settings(), error: '', busy: false })
+const changes = []
+modules['./store'] = {
+  ui,
+  pool: Vue.ref([]),
+  save(path, method, data, _message, reset) {
+    assert.equal(path, 'settings')
+    assert.equal(method, 'PATCH')
+    changes.push(data)
+    example(path, method, data)
+    ui.settings = settings()
+    reset()
+  },
+}
+const { descriptor } = parse(read('Manage.vue'), { filename: 'Manage.vue' })
+const component = compile(compileScript(descriptor, { id: 'settings', inlineTemplate: true }).content).default
+const scope = Vue.effectScope()
+const render = scope.run(() => component.setup({}))
+const nodes = (v) => [v, ...(Array.isArray(v.children) ? v.children.flatMap(nodes) : [])]
+const find = (match) => nodes(render({}, [])).find(match)
+const toggle = () => find((v) => v.props?.id === 'relay-tcp')?.props
+const save = () => find((v) => v.props?.class === 'btn primary').props
+const submit = () => find((v) => v.type === 'form').props.onSubmit({ preventDefault() {} })
+const reload = () => find((v) => v.type === 'button' && v.children?.trim?.() === '重新载入').props.onClick()
+
+const before = settings()
+assert.equal(toggle().role, 'switch')
+assert.equal(toggle().type, 'button')
+assert.equal(toggle()['aria-checked'], false)
+assert.ok(save().disabled)
+toggle().onClick()
+assert.equal(toggle()['aria-checked'], true)
+assert.equal(ui.settings.relay_transport, 'dual')
+assert.equal(changes.length, 0)
+assert.ok(!save().disabled)
+ui.settings = settings()
+await Vue.nextTick()
+assert.equal(toggle()['aria-checked'], true)
+reload()
+assert.ok(save().disabled)
+assert.equal(toggle()['aria-checked'], false)
+toggle().onClick()
+submit()
+assert.deepEqual(changes, [{ relay_transport: 'tcp' }])
+assert.deepEqual(settings(), { ...before, relay_transport: 'tcp' })
+assert.ok(save().disabled)
+toggle().onClick()
+submit()
+assert.deepEqual(changes[1], { relay_transport: 'dual' })
+assert.deepEqual(settings(), before)
+
+// Concurrent changes and older servers cannot cause a hidden preference to be submitted.
+toggle().onClick()
+ui.settings = { ...before, relay_transport: 'tcp' }
+await Vue.nextTick()
+submit()
+assert.match(ui.error, /重新载入/)
+assert.equal(changes.length, 2)
+reload()
+ui.busy = true
+assert.ok(toggle().disabled)
+ui.busy = false
+for (const mode of ['unknown', undefined]) {
+  const old = { ...before }
+  if (mode === undefined) delete old.relay_transport
+  else old.relay_transport = mode
+  ui.settings = old
+  await Vue.nextTick()
+  assert.equal(toggle(), undefined)
+  assert.equal(
+    find((v) => v.props?.id === 'relay-tcp-hint'),
+    undefined
+  )
+}
+find((v) => v.props?.placeholder === '10.84.0.0/16').props['onUpdate:modelValue']('10.128.0.0/16')
+submit()
+assert.deepEqual(changes[2], { subnet_pool: '10.128.0.0/16' })
+scope.stop()
+
+const current = settings()
+for (const [data, code] of [
+  [{ relay_transport: 'unknown' }, 'invalid_relay_transport'],
+  [{ relay_transport: 'tcp', peers: ['udp://lab.test:3', 'tcp://lab.test:4'] }, 'relay_requires_tcp'],
+  [{ relay_transport: 'tcp', peers: ['udp://one.test:3', 'tcp://two.test:3'] }, 'relay_requires_tcp'],
+]) {
+  assert.ok(model.errors[code])
+  assert.throws(() => example('settings', 'PATCH', data), { message: model.errors[code] })
+  assert.deepEqual(settings(), current)
+}
+console.log('PASS relay draft, reset, minimal PATCH, concurrent updates, legacy servers, TCP pairs')

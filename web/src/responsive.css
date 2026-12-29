@@ -1,0 +1,541 @@
+@media (min-width: 1700px) {
+  .scene {
+    height: 185px;
+  }
+  .pool {
+    height: 833px;
+  }
+}
+@media (max-width: 1240px) {
+  .wrap {
+    width: 94%;
+  }
+  .grid {
+    gap: 17px;
+  }
+  .workspace {
+    gap: 20px;
+    grid-template-columns: minmax(0, 1fr) 292px;
+  }
+  .room-body {
+    padding: 16px;
+  }
+  .room-foot {
+    gap: 8px;
+  }
+  .faces span {
+    width: 29px;
+    height: 29px;
+  }
+  .faces .add {
+    width: 25px;
+    height: 25px;
+  }
+  .bar {
+    gap: 20px;
+  }
+  nav {
+    margin-left: 12px;
+    gap: 24px;
+  }
+  .room-name button {
+    font-size: 19px;
+  }
+}
+@media (max-width: 1080px) {
+  .wrap {
+    width: 95%;
+  }
+  .grid {
+    gap: 14px;
+  }
+  .room-body {
+    padding: 14px;
+  }
+  .workspace {
+    gap: 16px;
+    grid-template-columns: minmax(0, 1fr) 265px;
+  }
+  .device {
+    gap: 8px;
+  }
+  .meta {
+    font-size: 12px;
+    gap: 9px;
+  }
+  .faces span {
+    margin-left: 0;
+    width: 27px;
+    height: 27px;
+  }
+  .room-foot {
+    gap: 4px;
+  }
+  .room-foot > .go {
+    display: none;
+  }
+  .bar {
+    gap: 16px;
+  }
+  .user {
+    padding-left: 15px;
+  }
+  .profile span {
+    display: none;
+  }
+  .toolbar {
+    gap: 10px;
+  }
+  nav {
+    margin-left: 8px;
+    gap: 20px;
+  }
+  nav button {
+    font-size: 14px;
+    gap: 6px;
+  }
+  h1 {
+    font-size: 25px;
+  }
+  .pool {
+    height: 660px;
+  }
+  .profile {
+    gap: 6px;
+  }
+}
+@media (max-width: 940px) {
+  .wrap {
+    width: 92%;
+  }
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pool {
+    height: auto;
+    max-height: 575px;
+    position: relative;
+    top: auto;
+  }
+  .pool-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-height: 65px;
+  }
+  .pool-tabs {
+    justify-content: flex-start;
+    gap: 30px;
+  }
+  .room-body {
+    padding: 17px;
+  }
+  .scene {
+    height: 14.8vw;
+  }
+  .bar {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding-top: 13px;
+  }
+  nav {
+    width: 100%;
+    order: 4;
+    height: 49px;
+    margin: 0;
+    gap: 33px;
+  }
+  .brand {
+    font-size: 21px;
+  }
+  .brand svg {
+    width: 30px;
+  }
+  .profile span {
+    display: inline;
+  }
+  main.wrap {
+    padding-top: 23px;
+  }
+  .room-foot > .go {
+    display: block;
+  }
+  .settings {
+    grid-template-columns: 1fr;
+  }
+  .toolbar {
+    margin-bottom: 18px;
+  }
+  .workspace {
+    gap: 24px;
+  }
+}
+@media (max-width: 740px) {
+  .member {
+    grid-template-columns: minmax(100px, 1fr) 111px 85px 32px;
+    gap: 7px;
+  }
+  .member.headings {
+    display: none;
+  }
+  .member .identity {
+    grid-row: 1/3;
+  }
+  .member > span:nth-child(2) {
+    grid-area: 1/2;
+  }
+  .member > span:nth-child(3) {
+    grid-area: 2/2;
+  }
+  .member > span:nth-child(4) {
+    grid-area: 2/3;
+  }
+  .member select {
+    grid-area: 1/3;
+  }
+  .member .icon {
+    grid-row: 1/3;
+    grid-column: 4;
+  }
+  .member .identity > svg:first-child {
+    display: none;
+  }
+  .room-body {
+    padding: 14px;
+  }
+  .meta {
+    gap: 7px;
+  }
+  .room-foot > .go {
+    display: none;
+  }
+  .room-name button {
+    font-size: 17px;
+  }
+  .list .scene {
+    width: 30%;
+  }
+}
+@media (max-width: 650px) {
+  .wrap {
+    width: calc(100% - 32px);
+  }
+  .bar {
+    gap: 3px 13px;
+    padding-top: 9px;
+  }
+  nav {
+    gap: 0;
+    justify-content: space-between;
+    height: 48px;
+  }
+  nav button {
+    font-size: 13px;
+    gap: 5px;
+  }
+  nav svg {
+    width: 15px;
+    height: 15px;
+  }
+  .profile span,
+  .profile svg:last-child {
+    display: none;
+  }
+  .profile .portrait {
+    width: 30px;
+    height: 30px;
+  }
+  .user {
+    padding-left: 13px;
+  }
+  .sync {
+    font-size: 12px;
+  }
+  .brand {
+    gap: 7px;
+    font-size: 20px;
+  }
+  .brand svg {
+    width: 27px;
+  }
+  main.wrap {
+    padding: 18px 0 26px;
+  }
+  .toolbar {
+    height: auto;
+    min-height: 36px;
+    gap: 7px;
+    margin-bottom: 15px;
+  }
+  .toolbar h1 {
+    font-size: 21px;
+  }
+  .toolbar .count {
+    font-size: 12px;
+    min-width: 22px;
+    padding: 5px;
+    border-radius: 6px;
+  }
+  .toolbar .primary {
+    height: 35px;
+    padding: 0 11px;
+    font-size: 13px;
+    gap: 4px;
+  }
+  .toolbar .primary svg {
+    width: 16px;
+  }
+  .filter-btn {
+    font-size: 12px;
+    gap: 3px;
+  }
+  .switch {
+    margin: 0;
+    height: 34px;
+  }
+  .switch button {
+    width: 26px;
+  }
+  .switch svg {
+    width: 16px;
+  }
+  .grid {
+    grid-template-columns: 1fr;
+    gap: 17px;
+  }
+  .room-body {
+    padding: 16px 18px;
+  }
+  .scene {
+    height: 31vw;
+    min-height: 108px;
+  }
+  .room-name button {
+    font-size: 19px;
+  }
+  .meta {
+    font-size: 13px;
+    gap: 11px;
+  }
+  .room-foot {
+    margin-top: 15px;
+    padding-top: 12px;
+    gap: 9px;
+  }
+  .room-foot > .go {
+    display: block;
+  }
+  .faces span {
+    width: 31px;
+    height: 31px;
+  }
+  .capacity {
+    font-size: 12px;
+  }
+  .list .room-body {
+    display: block;
+    padding: 11px;
+  }
+  .list .scene {
+    width: 24%;
+  }
+  .list .scene .status {
+    left: 6px;
+    top: 7px;
+    padding: 0 7px;
+    font-size: 10px;
+    height: 22px;
+    gap: 5px;
+  }
+  .list .kebab {
+    right: auto;
+    left: 6px;
+    top: 65px;
+  }
+  .list .room-name button {
+    font-size: 16px;
+  }
+  .list .meta {
+    font-size: 11px;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .list .meta span {
+    gap: 4px;
+  }
+  .list .meta svg {
+    width: 12px;
+  }
+  .list .room-foot {
+    margin-top: 8px;
+  }
+  footer {
+    gap: 8px;
+    justify-content: space-between;
+  }
+  footer .spacer,
+  footer button:last-child {
+    display: none;
+  }
+  .pool-body {
+    display: block;
+  }
+  .pool-tip {
+    font-size: 0;
+  }
+  .pool-tip:after {
+    content: '点击设备分配房间';
+    font-size: 12px;
+  }
+  .pool-tip span {
+    display: none;
+  }
+  .subhead {
+    flex-wrap: wrap;
+  }
+  .subhead .search {
+    order: 5;
+    width: 100%;
+    margin-top: 6px;
+  }
+  .panel > .tabs {
+    justify-content: space-between;
+    gap: 0;
+    padding: 0 14px;
+  }
+  .panel > .tabs button {
+    font-size: 13px;
+  }
+  .shade {
+    padding: 10px;
+  }
+  .shade.side {
+    padding: 0;
+  }
+  .dialog {
+    max-height: calc(100dvh - 20px);
+    border-radius: 15px;
+  }
+  .fields,
+  .top,
+  .bottom,
+  .pad,
+  .hero > div {
+    padding: 15px 16px;
+  }
+  .form-error {
+    bottom: 69px;
+  }
+  .hero {
+    height: 144px;
+  }
+  .hero h1 {
+    font-size: 22px;
+  }
+  .side .pad > .row:first-child {
+    gap: 10px;
+    font-size: 12px;
+  }
+  .side .pad > .row:first-child .spacer {
+    display: none;
+  }
+  .side .pad > .row:first-child button.btn {
+    margin-left: auto;
+  }
+  .summary {
+    font-size: 12px;
+    gap: 9px;
+    padding: 10px;
+  }
+  .form-delivery .picker button {
+    font-size: 12px;
+    gap: 6px;
+    padding: 10px;
+  }
+  .btn {
+    font-size: 13px;
+    padding: 0 10px;
+    height: 36px;
+  }
+  .member {
+    grid-template-columns: minmax(80px, 1fr) 90px 75px 26px;
+    font-size: 11px;
+  }
+  .member .portrait {
+    width: 23px;
+    height: 23px;
+  }
+  .member .identity {
+    gap: 4px;
+  }
+  .member .identity small {
+    font-size: 10px;
+  }
+  .member select {
+    padding: 0 4px;
+    font-size: 12px;
+    height: 28px;
+  }
+  .side .tabs {
+    gap: 18px;
+  }
+  .covers button {
+    height: 53px;
+  }
+  .pair {
+    gap: 12px;
+  }
+}
+@media (max-width: 480px) {
+  .filter {
+    display: none;
+  }
+  .rule > .truncate {
+    max-width: 38%;
+  }
+  .toast {
+    font-size: 13px;
+    padding: 9px 13px;
+  }
+}
+@media (max-width: 375px) {
+  nav svg,
+  .member .portrait,
+  .go,
+  .room-foot > .go,
+  .filter,
+  .sync .dot {
+    display: none;
+  }
+  .room-foot,
+  .faces {
+    gap: 0;
+  }
+  .faces span {
+    width: 25px;
+    height: 25px;
+  }
+  .toolbar {
+    gap: 4px;
+  }
+  .toolbar .primary {
+    padding: 0 7px;
+  }
+  .member {
+    grid-template-columns: minmax(60px, 1fr) 84px 67px 23px;
+    gap: 3px;
+  }
+  .member select {
+    font-size: 11px;
+  }
+  .meta {
+    font-size: 11px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *:after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

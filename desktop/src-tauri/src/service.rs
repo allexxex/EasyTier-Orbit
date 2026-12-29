@@ -1,0 +1,645 @@
+//! Each canonical device API origin owns one EasyTier core. Each core
+//! independently runs the rooms assigned by that server.
+mod admin;
+pub(crate) mod host;
+mod http;
+mod identity;
+mod view;
+
+use crate::engine::Engine;
+use identity::{hostname, Identity, Vault};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
+use tokio::sync::{watch, Mutex};
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Default)]
+pub struct Service {
+    migration: tokio::sync::RwLock<()>,
+    client: OnceLock<Result<reqwest::Client>>,
+    devices: Mutex<Devices>,
+    vault: Mutex<Vault>,
+    console: Mutex<admin::Console>,
+}
+
+const MAX_SERVERS: usize = 12;
+
+#[derive(Default)]
+struct Devices {
+    slots: HashMap<String, Arc<Slot>>,
+    // A suspended renderer can deliver an old reconnect timer after tray disconnect.
+    paused: bool,
+}
+
+struct Slot {
+    state: Mutex<Local>,
+    stop: watch::Sender<bool>,
+}
+
+impl Devices {
+    fn acquire(&mut self, base: &str, action: &str) -> Result<Arc<Slot>> {
+        if let Some(slot) = self.slots.get(base) {
+            return Ok(slot.clone());
+        }
+        match action {
+            "register" => {}
+            "resume" if !self.paused => {}
+            "resume" | "refresh" | "join" | "toggle" => return Err("not_connected".into()),
+            _ => return Err("invalid_request".into()),
+        }
+        // Requests can be cancelled by the runtime before normal cleanup.
+        self.prune();
+        if self.slots.len() >= MAX_SERVERS {
+            return Err("server_limit".into());
+        }
+        let slot = Arc::new(Slot {
+            state: Mutex::default(),
+            stop: watch::channel(false).0,
+        });
+        self.slots.insert(base.to_owned(), slot.clone());
+        Ok(slot)
+    }
+
+    fn prune(&mut self) {
+        self.slots.retain(|_, slot| {
+            Arc::strong_count(slot) != 1
+                || !slot
+                    .state
+                    .try_lock()
+                    .is_ok_and(|local| matches!(local.status, Status::Offline))
+        });
+    }
+
+    async fn disconnect(&mut self, base: &str) {
+        let retired: Vec<_> = if base.is_empty() {
+            self.paused = true;
+            self.slots.drain().map(|(_, slot)| slot).collect()
+        } else {
+            self.slots.remove(base).into_iter().collect()
+        };
+        // Cancel every outstanding request first, including work waiting for
+        // the per-server lock. Never wait out an HTTP timeout to stop a core.
+        for slot in &retired {
+            slot.stop.send_replace(true);
+        }
+        for slot in retired {
+            slot.state.lock().await.disconnect();
+        }
+    }
+}
+
+#[derive(Default)]
+enum Status {
+    #[default]
+    Offline,
+    Monitoring,
+    Online,
+}
+
+#[derive(Default)]
+struct Local {
+    engine: Engine,
+    profile: Option<host::Profile>,
+    status: Status,
+}
+
+impl Local {
+    fn disconnect(&mut self) {
+        self.status = Status::Offline;
+        self.profile = None;
+        self.engine.stop();
+    }
+}
+
+fn registration(host: &str, required: bool, payload: &Value) -> Result<Value> {
+    let mut data = json!({"hostname":host,"platform":"windows"});
+    if required {
+        let password = payload["registration_password"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("registration_password_required")?;
+        if password.len() > 72 {
+            return Err("invalid_registration_password".into());
+        }
+        data["registration_password"] = json!(password);
+    }
+    Ok(data)
+}
+
+impl Service {
+    pub async fn exit_desktop(&self) {
+        // Only close processes owned by the interactive user. Explicit
+        // disconnect is the separate operation that retires service jobs.
+        self.devices.lock().await.disconnect("").await;
+    }
+
+    pub async fn service_mode(
+        &self,
+        runtime: &Path,
+        enabled: Option<bool>,
+    ) -> Result<host::Status> {
+        let Some(enabled) = enabled else {
+            // A status refresh does not move any engines. Do not queue it
+            // behind an unrelated server's in-flight HTTP request.
+            let _reading = self.migration.read().await;
+            return host::status();
+        };
+        let _migration = self.migration.write().await;
+        let state = host::status()?;
+        if !state.installed {
+            return Err("service_unavailable".into());
+        }
+        if state.enabled == enabled && (!enabled || state.running) {
+            return Ok(state);
+        }
+        if enabled {
+            Engine::preflight(runtime)?;
+        }
+        let registry = self.devices.lock().await;
+        let mut desired = std::collections::BTreeMap::new();
+        for (base, slot) in &registry.slots {
+            let local = slot.state.lock().await;
+            if let Some(profile) = local.profile.clone() {
+                desired.insert(base.clone(), profile);
+            }
+        }
+        if enabled {
+            // Keep the last desktop handle until the service has acknowledged
+            // this exact revision. Installation failure leaves traffic intact.
+            host::enable(&desired)?;
+            for base in desired.keys() {
+                registry.slots[base].state.lock().await.engine.release();
+            }
+        } else {
+            // Only resume registrations authenticated by this desktop.
+            // Acquire every job before asking SCM to stop the previous owner.
+            if !state.stopped && state.origins.iter().any(|base| !desired.contains_key(base)) {
+                return Err(host::PENDING.into());
+            }
+            let mut acquired = Vec::new();
+            let name = hostname();
+            for (base, p) in &desired {
+                let mut engine = Engine::default();
+                engine.ensure(runtime, &p.id, &name, &p.endpoint, &p.lease)?;
+                acquired.push((base, engine));
+            }
+            let removed = host::remove_checked(Some(&desired));
+            if removed.is_ok() || host::status()?.stopped {
+                for (base, engine) in acquired {
+                    registry.slots[base].state.lock().await.engine = engine;
+                }
+            }
+            removed?;
+        }
+        host::status()
+    }
+
+    pub async fn device(
+        &self,
+        runtime: &Path,
+        base: String,
+        action: String,
+        payload: Value,
+    ) -> Result<Value> {
+        let _migration = self.migration.read().await;
+        if action == "disconnect" && base.is_empty() {
+            let mut devices = self.devices.lock().await;
+            devices.disconnect("").await;
+            host::route("", None)?;
+            return Ok(Value::Null);
+        }
+        let base = http::origin(&base)?;
+        if action == "disconnect" {
+            let mut devices = self.devices.lock().await;
+            devices.disconnect(&base).await;
+            host::route(&base, None)?;
+            return Ok(Value::Null);
+        }
+
+        // The registry lock is never held while talking to a server. A slow
+        // origin cannot block room operations on an unrelated one.
+        let slot = self.devices.lock().await.acquire(&base, &action)?;
+        let mut stop = slot.stop.subscribe();
+        let mut local = slot.state.lock().await;
+        let was_active = local.profile.is_some();
+        let result = tokio::select! {
+            biased;
+            _ = stop.wait_for(|retired| *retired) => Err("not_connected".into()),
+            result = self.apply(&mut local, runtime, &base, &action, payload) => result,
+        };
+        let idle = matches!(local.status, Status::Offline);
+        if idle
+            && (was_active
+                || matches!(
+                    result.as_ref().err().map(String::as_str),
+                    Some("unauthorized")
+                ))
+        {
+            host::route(&base, None)?;
+        }
+        drop(local);
+        drop(slot);
+        if idle {
+            self.devices.lock().await.prune();
+        }
+        result
+    }
+
+    async fn apply(
+        &self,
+        local: &mut Local,
+        runtime: &Path,
+        base: &str,
+        action: &str,
+        payload: Value,
+    ) -> Result<Value> {
+        let connecting = matches!(action, "register" | "resume");
+        if !connecting {
+            match action {
+                "refresh" if matches!(local.status, Status::Monitoring | Status::Online) => {}
+                "join" | "toggle" if matches!(local.status, Status::Online) => {}
+                "refresh" | "join" | "toggle" => return Err("not_connected".into()),
+                _ => return Err("invalid_request".into()),
+            }
+        }
+        let mut saved = match self.vault.lock().await.read(base) {
+            Ok(id) => id,
+            Err(e) => {
+                local.disconnect();
+                return Err(e);
+            }
+        };
+        let replace = action == "register" && payload["replace_invalid"] == true;
+        if replace && saved.is_none() {
+            return Err("invalid_request".into());
+        }
+        if action == "resume" && saved.is_none() {
+            local.disconnect();
+            return Ok(Value::Null);
+        }
+        let required = if connecting {
+            Engine::preflight(runtime)?;
+            self.health(base, "device").await?
+        } else {
+            false
+        };
+        // A deliberate replacement also needs a fresh rejection from this
+        // very origin. Do not keep retired origins in memory for this check.
+        // Reuse the reply if the old identity is valid or has been blocked.
+        let mut checked = None;
+        if replace {
+            let previous = saved.as_ref().ok_or("invalid_request")?;
+            let reply = self.rooms(base, previous).await?;
+            if reply.status == 401 {
+                local.disconnect();
+                saved = None;
+            } else {
+                checked = Some(reply);
+            }
+        }
+        let name = hostname();
+        let id = match saved {
+            Some(id) => id,
+            None if action == "register" => {
+                let data = registration(&name, required, &payload)?;
+                let reply = self
+                    .request(base, "POST", "api/register", None, data)
+                    .await?;
+                let id: Identity = serde_json::from_value(reply.device_result()?)
+                    .map_err(|_| "invalid_response")?;
+                self.vault.lock().await.store(base, &id)?;
+                local.status = Status::Offline;
+                id
+            }
+            None => {
+                local.disconnect();
+                return Err("not_connected".into());
+            }
+        };
+
+        let mut denied = false;
+        if matches!(action, "join" | "toggle") {
+            let changed = self.change(base, &id, action, &payload).await;
+            match changed.as_ref().err().map(String::as_str) {
+                Some("unauthorized") => {
+                    local.disconnect();
+                    return Err("unauthorized".into());
+                }
+                // A 403 may be a bad room password or a newly blocked device.
+                // Only my-rooms can distinguish those two outcomes.
+                Some("forbidden") => denied = true,
+                _ => changed?,
+            }
+        }
+        if matches!(local.status, Status::Online) {
+            local.status = Status::Monitoring;
+        }
+        let reply = match checked {
+            Some(reply) => reply,
+            None => self.rooms(base, &id).await?,
+        };
+        if reply.status == 401 {
+            local.disconnect();
+            return Err("unauthorized".into());
+        }
+        if reply.status == 403 {
+            local.engine.stop();
+            local.profile = None;
+            host::route(base, None)?;
+            local.status = Status::Monitoring;
+            return Ok(
+                json!({"hostname":name,"device_id":id.device_id,"status":"blocked","rooms":[]}),
+            );
+        }
+        let data = view::snapshot(reply.device_result()?, &id.device_id, &name)?;
+        let mut profile =
+            host::Profile::new(id.device_id, id.config_server, local.profile.as_ref())?;
+        if host::route(base, Some(&mut profile))? {
+            local.engine.release();
+        } else {
+            local.engine.ensure(
+                runtime,
+                &profile.id,
+                &name,
+                &profile.endpoint,
+                &profile.lease,
+            )?;
+        }
+        local.profile = Some(profile);
+        local.status = Status::Online;
+        if denied {
+            Err("forbidden".into())
+        } else {
+            Ok(data)
+        }
+    }
+
+    async fn rooms(&self, base: &str, id: &Identity) -> Result<http::Reply> {
+        self.request(
+            base,
+            "GET",
+            "api/my-rooms?roster=1",
+            Some(&id.token),
+            Value::Null,
+        )
+        .await
+    }
+
+    async fn change(&self, base: &str, id: &Identity, action: &str, input: &Value) -> Result<()> {
+        let reply = if action == "join" {
+            let code = input["room_code"]
+                .as_str()
+                .ok_or("invalid_request")?
+                .trim()
+                .to_ascii_uppercase();
+            let password = input["password"].as_str().ok_or("invalid_request")?;
+            if code.len() != 6
+                || !code.bytes().all(|c| c.is_ascii_alphanumeric())
+                || password.is_empty()
+                || password.len() > 72
+            {
+                return Err("forbidden".into());
+            }
+            self.request(
+                base,
+                "POST",
+                "api/join",
+                Some(&id.token),
+                json!({"room_code":code,"password":password}),
+            )
+            .await?
+        } else {
+            let room = input["room_id"]
+                .as_str()
+                .filter(|s| http::uuid(s))
+                .ok_or("invalid_request")?;
+            let enabled = input["enabled"].as_bool().ok_or("invalid_request")?;
+            self.request(
+                base,
+                "PUT",
+                &format!("api/my-rooms/{room}"),
+                Some(&id.token),
+                json!({"enabled":enabled}),
+            )
+            .await?
+        };
+        if reply.device_result()?["accepted"] != true {
+            return Err("invalid_response".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn status_and_unrelated_disconnect_do_not_wait_for_another_server() {
+        let service = Service::default();
+        let mut registry = service.devices.lock().await;
+        let a = registry.acquire("https://a.example", "register").unwrap();
+        let b = registry.acquire("https://b.example", "register").unwrap();
+        drop(registry);
+        let _reader = service.migration.read().await;
+        let _pending = a.state.lock().await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            service.service_mode(Path::new(""), None).await.unwrap();
+            service
+                .device(
+                    Path::new(""),
+                    "https://b.example".to_owned(),
+                    "disconnect".into(),
+                    Value::Null,
+                )
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("status read must not queue an exclusive migration");
+        assert!(!*a.stop.borrow());
+        assert!(*b.stop.borrow());
+    }
+
+    #[tokio::test]
+    async fn missing_runtime_blocks_registration_without_request_or_identity() {
+        let service = Service::default();
+        let path = std::env::current_exe().unwrap().with_extension("no-core");
+        let base = "https://not-contacted.test";
+        let result = service
+            .device(&path, base.into(), "register".into(), Value::Null)
+            .await;
+        assert_eq!(result.unwrap_err(), "core_missing");
+        assert!(service.client.get().is_none());
+        assert!(service.vault.lock().await.read(base).unwrap().is_none());
+        assert!(service.devices.lock().await.slots.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_or_empty_starts_do_not_use_server_slots() {
+        let service = Service::default();
+        for i in 0..MAX_SERVERS * 2 {
+            let base = format!("https://server{i}.example");
+            assert_eq!(
+                service
+                    .device(Path::new(""), base, "resume".into(), Value::Null)
+                    .await,
+                Ok(Value::Null)
+            );
+        }
+        assert!(service.devices.lock().await.slots.is_empty());
+    }
+
+    #[tokio::test]
+    async fn canonical_disconnect_retires_only_one_server_and_frees_capacity() {
+        let service = Service::default();
+        let mut slots = Vec::new();
+        for i in 0..MAX_SERVERS {
+            let base = format!("https://server{i}.example");
+            let slot = service
+                .devices
+                .lock()
+                .await
+                .acquire(&base, "register")
+                .unwrap();
+            slot.state.lock().await.status = Status::Online;
+            slots.push(slot);
+        }
+        let extra = "https://extra.example";
+        assert_eq!(
+            service
+                .devices
+                .lock()
+                .await
+                .acquire(extra, "register")
+                .err()
+                .as_deref(),
+            Some("server_limit")
+        );
+        service
+            .device(
+                Path::new(""),
+                " HTTPS://SERVER0.EXAMPLE:443/ ".to_owned(),
+                "disconnect".into(),
+                Value::Null,
+            )
+            .await
+            .unwrap();
+        assert!(*slots[0].stop.borrow());
+        assert!(matches!(
+            slots[0].state.lock().await.status,
+            Status::Offline
+        ));
+        assert!(slots[1..].iter().all(|other| !*other.stop.borrow()));
+        assert!(service
+            .devices
+            .lock()
+            .await
+            .acquire(extra, "register")
+            .is_ok());
+        service
+            .device(
+                Path::new(""),
+                String::new(),
+                "disconnect".into(),
+                Value::Null,
+            )
+            .await
+            .unwrap();
+        assert!(slots.iter().all(|slot| *slot.stop.borrow()));
+        assert!(service.devices.lock().await.slots.is_empty());
+        assert_eq!(
+            service
+                .device(
+                    Path::new(""),
+                    extra.to_owned(),
+                    "resume".into(),
+                    Value::Null
+                )
+                .await,
+            Err("not_connected".into())
+        );
+        assert!(service
+            .devices
+            .lock()
+            .await
+            .acquire(extra, "register")
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn tray_disconnect_cancels_pending_transitions_before_restart() {
+        let service = Service::default();
+        let base = "https://offline.example";
+        let vault = service.vault.lock().await;
+        let pending = service.device(Path::new(""), base.into(), "register".into(), Value::Null);
+        let retire = async {
+            assert!(service.devices.lock().await.slots.contains_key(base));
+            service
+                .device(
+                    Path::new(""),
+                    String::new(),
+                    "disconnect".into(),
+                    Value::Null,
+                )
+                .await
+        };
+        let (request, stop) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tokio::join!(biased; pending, retire)
+        })
+        .await
+        .expect("must not wait for the vault");
+        drop(vault);
+        assert_eq!(stop, Ok(Value::Null));
+        assert_eq!(request, Err("not_connected".into()));
+    }
+
+    #[tokio::test]
+    async fn disconnect_without_an_address_is_idempotent_and_blocks_writes() {
+        let service = Service::default();
+        for _ in 0..2 {
+            let stopped = service
+                .device(
+                    Path::new(""),
+                    String::new(),
+                    "disconnect".into(),
+                    Value::Null,
+                )
+                .await;
+            assert_eq!(stopped.unwrap(), Value::Null);
+        }
+        let origin = "https://not-contacted.test";
+        for action in ["refresh", "join", "toggle"] {
+            let result = service
+                .device(Path::new(""), origin.into(), action.into(), Value::Null)
+                .await;
+            assert_eq!(result.unwrap_err(), "not_connected");
+        }
+        let reply = service
+            .admin(origin.into(), "devices".into(), "GET".into(), Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(reply["status"], 401);
+    }
+
+    #[test]
+    fn registration_only_sends_password_when_requested() {
+        let input = json!({"registration_password":"example","password":"private"});
+        assert_eq!(
+            registration("pc", false, &input).unwrap(),
+            json!({"hostname":"pc","platform":"windows"})
+        );
+        assert_eq!(
+            registration("pc", true, &Value::Null).unwrap_err(),
+            "registration_password_required"
+        );
+        let request = registration("pc", true, &input).unwrap();
+        assert_eq!(request["registration_password"], "example");
+        assert!(request.get("password").is_none());
+    }
+}

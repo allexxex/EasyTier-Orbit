@@ -1,0 +1,7 @@
+* -text
+*.webp binary
+*.png binary
+*.ico binary
+*.zip binary
+*.woff2 binary
+.github/workflows/*.yml text eol=lf

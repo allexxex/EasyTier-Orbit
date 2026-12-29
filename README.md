@@ -1,0 +1,60 @@
+# EasyTier Orbit
+
+[![Build and pre-release](https://github.com/allexxex/EasyTier-Orbit/actions/workflows/build.yml/badge.svg)](https://github.com/allexxex/EasyTier-Orbit/actions/workflows/build.yml)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-2463eb)](https://github.com/allexxex/EasyTier-Orbit/releases)
+
+EasyTier Orbit 是一个独立开发的虚拟局域网客户端和房间管理服务。客户端调用原版 [EasyTier](https://github.com/EasyTier/EasyTier) 内核。管理员可以按房间分配成员、虚拟地址和访问权限，玩家只需连接服务器、完成报到，再加入房间。
+
+**[下载 Windows 预发布版](https://github.com/allexxex/EasyTier-Orbit/releases) · [便携版使用说明](desktop/README.md) · [服务端部署](deploy/README.md) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)**
+
+## 快速开始
+
+1. 在 Releases 页面下载同一版本的 `EasyTier-Orbit-0.8.0-win-x64.zip` 和 `SHA256SUMS`。先核对校验值，再完整解压。Windows 需要 WebView2 和 Visual C++ x64 运行库。
+2. 仅管理服务器时，直接打开 `easytier-orbit.exe` 并添加管理地址。要加入虚拟局域网，请先按[内核导入说明](desktop/README.md)导入原版 EasyTier 2.7.2 Windows x86_64 文件。
+3. 向管理员取得 Orbit 设备接入地址。首次使用不预填服务器。服务器可以要求报到密码，报到成功后才显示用房间号加入的入口。
+4. 输入房间号与可选的房间密码，或等待管理员分配。看到虚拟 IP 后即可测试连接。不同服务器的报到和管理身份分别保存。
+
+```powershell
+Get-FileHash .\EasyTier-Orbit-0.8.0-win-x64.zip -Algorithm SHA256
+Get-Content .\SHA256SUMS
+```
+
+## 客户端与服务端
+
+| 组件 | 用途 |
+| --- | --- |
+| [Windows 客户端](desktop/) | 同时管理多台服务器、切换房间、查看成员、网络诊断、访问原生管理入口 |
+| [Web 管理端](web/) | 管理设备、房间、成员、访问规则和中继设置 |
+| [Go 后端](backend/) | 提供独立的设备接入和管理 API，处理报到、房间成员关系和配置下发 |
+| [Linux 部署工具](deploy/) | 搭建控制端与中继节点。服务端包版本为 0.6.0，使用 EasyTier 2.6.4 配套工具 |
+
+设备接入地址、管理地址与中继地址各有用途。Orbit 需要配套后端，不能将原版配置链接或中继地址直接当作设备接入地址。新部署请先用独立测试环境，并选择与现有局域网不重叠的虚拟网段。
+
+## 构建
+
+GitHub Actions 在 Windows x64 上构建便携 ZIP 并生成 SHA-256 清单，在 Linux 上构建 Web 和 Go 后端、执行测试。普通提交和拉取请求只做检查，匹配桌面版本的版本标签通过检查后才生成预发布。见[工作流](.github/workflows/build.yml)。
+
+本地构建使用 Node.js 24、pnpm 12.28.0、Rust stable MSVC x64、Windows 构建工具和 PowerShell 7。以下命令从仓库根目录运行。
+
+```powershell
+pnpm --dir desktop install --frozen-lockfile
+cargo fetch --manifest-path desktop/src-tauri/Cargo.toml --locked
+./desktop/scripts/build.ps1
+./desktop/tests/package.ps1 -ArchiveOnly
+```
+
+服务端需要 Go 1.26。先构建 Web，再编译带静态资源的 Go 程序。
+
+```sh
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web run build
+cd backend
+go test -mod=readonly ./...
+go build -mod=readonly ./cmd/...
+```
+
+## 测试范围与使用边界
+
+v0.8.0 预发布提供未签名便携版。压缩包不含内核和驱动，也不包含 Windows 后台服务、自动安装或在线更新。请先在独立环境验证。隔离虚拟机中的安装版测试结果不能代替便携版的实际网络验收。跨公网长期稳定性及多中继故障切换仍需进一步测试。
+
+这是独立项目，未获得 EasyTier 官方背书。当前仓库尚未选定项目许可证。第三方声明与依赖版本见[材料目录](release/materials/0.8.0/)。反馈时请隐去服务器地址、密码、令牌、房间号和设备标识。

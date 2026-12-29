@@ -1,0 +1,363 @@
+package rooms
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"etrooms/internal/issuer"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	defaultsKey    = "new_rooms"
+	reservedSubnet = "10.84.126.0/24"
+)
+
+// RelayTransport selects which configured relay URLs to freeze into a new room.
+// It does not limit the protocols used by services inside the room.
+type RelayTransport string
+
+func (m RelayTransport) Valid() bool { return m == "dual" || m == "tcp" }
+
+// Missing fields in older databases inherit the deployment default. An explicit
+// null, empty string or unrecognised mode must never silently reset that policy.
+func (m *RelayTransport) UnmarshalJSON(raw []byte) error {
+	var value string
+	if json.Unmarshal(raw, &value) != nil || !RelayTransport(value).Valid() {
+		return bad("invalid_relay_transport")
+	}
+	*m = RelayTransport(value)
+	return nil
+}
+
+// Only explicit overrides are saved. An unset peer list follows ROOMS_PEERS
+// for future rooms. Each room owns an immutable copy of the effective list.
+type roomDefaults struct {
+	Pool             string
+	Peers            []string
+	RelayTransport   RelayTransport `json:",omitempty"`
+	RegistrationHash string         `json:",omitempty"`
+}
+
+func (st state) registrationHash() string {
+	return st.Settings[defaultsKey].RegistrationHash
+}
+
+func (st state) subnetPool() string {
+	if pool := st.Settings[defaultsKey].Pool; pool != "" {
+		return pool
+	}
+	return "10.84.0.0/16"
+}
+
+func (s *Service) defaultPeers(st state) []string {
+	if peers := st.Settings[defaultsKey].Peers; len(peers) > 0 {
+		return peers
+	}
+	return s.opt.Peers
+}
+
+func (s *Service) relayTransport(st state) RelayTransport {
+	if mode := st.Settings[defaultsKey].RelayTransport; mode != "" {
+		return mode
+	}
+	return s.opt.RelayTransport
+}
+
+// Match transports by host AND port. Several NAT relays can share one public IP.
+// Never rewrite the URLs passed to the issuer and webhook (they may carry options).
+func peerAddress(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String()
+	}
+	port, _ := strconv.Atoi(u.Port()) // issuer.ParsePeer already checked the range.
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func (s *Service) newRoomPeers(st state) ([]string, error) {
+	peers := s.defaultPeers(st)
+	if s.relayTransport(st) == "dual" {
+		return slices.Clone(peers), nil
+	}
+	hasTCP := make(map[string]bool)
+	var selected []string
+	for _, raw := range peers {
+		u, err := issuer.ParsePeer(raw)
+		if err != nil {
+			return nil, bad("invalid_peers")
+		}
+		addr := peerAddress(u)
+		hasTCP[addr] = hasTCP[addr] || u.Scheme == "tcp"
+		if u.Scheme == "tcp" {
+			selected = append(selected, raw)
+		}
+	}
+	for _, ok := range hasTCP {
+		if !ok {
+			return nil, bad("relay_requires_tcp")
+		}
+	}
+	return selected, nil
+}
+
+func parsePool(raw string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(raw)
+	if err == nil && p.Addr().Is4() && p.Bits() <= 24 && p == p.Masked() && raw != reservedSubnet {
+		for _, block := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
+			private := netip.MustParsePrefix(block)
+			if p.Bits() >= private.Bits() && private.Contains(p.Addr()) {
+				return p, nil
+			}
+		}
+	}
+	return netip.Prefix{}, bad("invalid_subnet_pool")
+}
+
+func allocateSubnet(raw string, taken map[string]bool) (string, error) {
+	p, err := parsePool(raw)
+	if err != nil {
+		return "", err
+	}
+	addr := p.Addr().As4()
+	base := binary.BigEndian.Uint32(addr[:])
+	count := uint32(1) << (24 - p.Bits())
+	// Keep M1's first allocation at 10.84.1.0/24. Wrap around to the
+	// first block last, so even a pool containing a single /24 works.
+	for i := uint32(1); i <= count; i++ {
+		binary.BigEndian.PutUint32(addr[:], base+(i%count)*256)
+		subnet := netip.PrefixFrom(netip.AddrFrom4(addr), 24).String()
+		if subnet != reservedSubnet && !taken[subnet] {
+			return subnet, nil
+		}
+	}
+	return "", &problem{409, "subnet_pool_exhausted"}
+}
+
+// Before starting any workers, recheck stored peers against the current lab
+// boundary. M1 rooms had no per-room peers, so freeze their startup defaults.
+func (s *Service) initDefaults() error {
+	if _, err := parsePool(s.st.subnetPool()); err != nil {
+		return err
+	}
+	check := func(peers []string) error {
+		for _, raw := range peers {
+			u, err := issuer.ParsePeer(raw)
+			if err != nil || s.opt.Lab && !net.ParseIP(u.Hostname()).IsLoopback() {
+				return errors.New("invalid relay or non-loopback relay in lab mode")
+			}
+		}
+		return nil
+	}
+	if err := check(s.opt.Peers); err != nil {
+		return err
+	}
+	if err := check(s.defaultPeers(s.st)); err != nil {
+		return err
+	}
+	if _, err := s.newRoomPeers(s.st); err != nil {
+		return err
+	}
+	next := s.st.clone()
+	changed := false
+	// Seed a brand new deployment before binding any listener. A subsequent
+	// start must never override settings changed (or explicitly cleared) by an admin.
+	initial, pool := s.opt.InitialRegistrationPassword, s.opt.InitialPool
+	s.opt.InitialRegistrationPassword, s.opt.InitialPool = "", ""
+	if _, initialized := next.Settings[defaultsKey]; s.opt.RequireInitialized && !initialized {
+		return errors.New("missing initialized room settings, restore the server data")
+	}
+	if _, configured := next.Settings[defaultsKey]; !configured && (pool != "" || initial != "") {
+		if len(next.Rooms)+len(next.Devices)+len(next.Retired)+len(next.Revokes) != 0 {
+			return errors.New("initial settings require an empty store")
+		}
+		if pool != "" {
+			if _, err := parsePool(pool); err != nil {
+				return err
+			}
+		}
+		cfg := roomDefaults{Pool: pool}
+		if initial != "" {
+			if len(initial) < 6 || len(initial) > 72 || strings.TrimSpace(initial) == "" {
+				return errors.New("invalid initial registration password")
+			}
+			hash, err := bcrypt.GenerateFromPassword([]byte(initial), bcrypt.DefaultCost)
+			if err != nil {
+				return err
+			}
+			cfg.RegistrationHash = string(hash)
+		}
+		next.Settings[defaultsKey] = cfg
+		changed = true
+	}
+	for id, r := range next.Rooms {
+		if len(r.PeerURLs) == 0 {
+			r.PeerURLs = s.opt.Peers
+			next.Rooms[id] = r
+			changed = true
+		} else if err := check(r.PeerURLs); err != nil {
+			return err
+		}
+	}
+	if changed {
+		return s.persist(next, nil)
+	}
+	return nil
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func validHost(host string, lab bool) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Zone() == "" && (!lab || ip.Unmap().IsLoopback())
+	}
+	if lab || len(host) > 253 || strings.Trim(host, "0123456789.") == "" {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if !dnsLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+func parsePeers(raw json.RawMessage, lab bool) ([]string, error) {
+	var peers []string
+	if json.Unmarshal(raw, &peers) != nil || len(peers) < 1 || len(peers) > 16 {
+		return nil, bad("invalid_peers")
+	}
+	seen := map[string]bool{}
+	for i, peer := range peers {
+		peer = strings.TrimSpace(peer)
+		u, err := issuer.ParsePeer(peer)
+		if err != nil || strings.ContainsAny(peer, "?#%") {
+			return nil, bad("invalid_peers")
+		}
+		if !validHost(strings.ToLower(u.Hostname()), lab) {
+			return nil, bad("invalid_peers")
+		}
+		peers[i] = u.Scheme + "://" + peerAddress(u)
+		if seen[peers[i]] {
+			return nil, bad("invalid_peers")
+		}
+		seen[peers[i]] = true
+	}
+	return peers, nil
+}
+
+// Environment URLs can contain private query parameters. Never echo them
+// through the admin API, error responses, or audit log.
+func endpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func (s *Service) visiblePeers(st state) []string {
+	peers := slices.Clone(s.defaultPeers(st))
+	for i, raw := range peers {
+		// Match parsePeers' spelling when a form sends back the entire list.
+		// Otherwise case or port normalization can strip hidden URL parameters.
+		u, err := issuer.ParsePeer(raw)
+		peers[i] = ""
+		if err == nil {
+			peers[i] = u.Scheme + "://" + peerAddress(u)
+		}
+	}
+	return peers
+}
+
+func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
+	if req.Method == http.MethodPatch {
+		var patch struct {
+			Pool                 json.RawMessage `json:"subnet_pool"`
+			Peers                json.RawMessage `json:"peers"`
+			RelayTransport       json.RawMessage `json:"relay_transport"`
+			RegistrationPassword json.RawMessage `json:"registration_password"`
+		}
+		if err := parse(w, req, &patch, true); err != nil {
+			return err
+		}
+		if patch.Pool == nil && patch.Peers == nil && patch.RelayTransport == nil && patch.RegistrationPassword == nil {
+			return bad("invalid_json")
+		}
+		// Hash outside the service lock. Omitted means unchanged, only ""
+		// disables the gate. In particular a JSON null cannot clear it.
+		var hash string
+		if patch.RegistrationPassword != nil {
+			var password *string
+			if json.Unmarshal(patch.RegistrationPassword, &password) != nil || password == nil {
+				return bad("invalid_json")
+			}
+			if *password != "" {
+				if len(*password) < 6 || len(*password) > 72 || strings.TrimSpace(*password) == "" {
+					return bad("registration_password_length_6_to_72_bytes")
+				}
+				digest, err := bcrypt.GenerateFromPassword([]byte(*password), bcrypt.DefaultCost)
+				if err != nil {
+					return err
+				}
+				hash = string(digest)
+			}
+		}
+		if err := s.update(func(st state) ([]event, error) {
+			d := st.Settings[defaultsKey]
+			if patch.RelayTransport != nil {
+				if err := json.Unmarshal(patch.RelayTransport, &d.RelayTransport); err != nil {
+					return nil, err
+				}
+			}
+			if patch.RegistrationPassword != nil {
+				d.RegistrationHash = hash
+			}
+			if patch.Pool != nil {
+				var raw string
+				if json.Unmarshal(patch.Pool, &raw) != nil {
+					return nil, bad("invalid_subnet_pool")
+				}
+				p, err := parsePool(strings.TrimSpace(raw))
+				if err != nil {
+					return nil, err
+				}
+				d.Pool = p.String()
+			}
+			if patch.Peers != nil {
+				peers, err := parsePeers(patch.Peers, s.opt.Lab)
+				if err != nil {
+					return nil, err
+				}
+				if !slices.Equal(peers, s.visiblePeers(st)) {
+					d.Peers = peers
+				}
+			}
+			st.Settings[defaultsKey] = d
+			// Check the final pair inside the same transaction, even if the patch
+			// supplied just one of the two fields.
+			if _, err := s.newRoomPeers(st); err != nil {
+				return nil, err
+			}
+			return []event{{"admin", "settings.update", "global"}}, nil
+		}); err != nil {
+			return err
+		}
+	}
+	st := s.snapshot()
+	return write(w, 200, object{
+		"peers": s.visiblePeers(st), "subnet_pool": st.subnetPool(), "relay_transport": s.relayTransport(st),
+		"lab": s.opt.Lab, "config_server": endpoint(s.opt.ConfigServer),
+		"registration_password_required": st.registrationHash() != "",
+		"ttl_seconds":                    int64(s.opt.TTL.Seconds()),
+	})
+}

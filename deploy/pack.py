@@ -1,0 +1,141 @@
+"""Package a deterministic allowlist, never an entire source or data tree."""
+import argparse
+import gzip
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from layout import FILES
+
+BINARIES = {"orbit-edge", "et-rooms"}
+DEV_VERSION = "0.6.0-dev"
+
+
+def check_console(bundle):
+    # Go embeds the whole dist tree, including hidden files. Reject local files
+    # and stale/demo UI before compiling anything into release binaries.
+    files = list(bundle.rglob("*"))
+    for path in files:
+        name = path.relative_to(bundle).as_posix()
+        if path.is_symlink() or not ((path.is_dir() and name == "assets") or
+                (path.is_file() and (name == "index.html" or
+                  re.fullmatch(r"assets/[A-Za-z0-9_-]+\.(?:js|css|woff2|webp)", name)))):
+            raise ValueError("unexpected_console_file")
+    scripts = b"".join(p.read_bytes() for p in files if p.suffix == ".js")
+    if (not (bundle / "index.html").is_file() or b"/api/admin/" not in scripts
+            or b"relay_transport" not in scripts or b"room-preview-" in scripts):
+        raise ValueError("build_production_console_first")
+
+
+def build(root, go, **targets):
+    backend = root.parent / "backend"
+    check_console(backend / "internal/webui/dist")
+    env = dict(os.environ, GOPROXY="off", GOTOOLCHAIN="local", GOOS="linux", GOARCH="amd64",
+               CGO_ENABLED="0", GOWORK="off", GOMAXPROCS="2", GOFLAGS="")
+    # Never overwrite the binaries of an already sealed build, even if packaging fails.
+    with tempfile.TemporaryDirectory(prefix="orbit-build-") as staging:
+        for name in sorted(BINARIES):
+            subprocess.run([go, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
+                            "-ldflags", "-s -w", "-o", str(Path(staging)/name), "./cmd/"+name],
+                           cwd=backend, env=env, check=True)
+        return package(root, binaries=Path(staging), **targets)
+
+
+def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binaries=None):
+    if sum(bool(target) for target in (dev06, diagnostics, relay_recovery)) > 1:
+        raise ValueError("ambiguous_build_target")
+    base = (root / "VERSION").read_text().strip()
+    if base != "0.6.0":
+        raise ValueError("unexpected_base_version")
+    version = DEV_VERSION if dev06 else base
+    dist = root / "dist"
+    if relay_recovery:
+        version = "0.6.0-dev.3"
+        dist = dist / "dev06.3"
+    elif diagnostics:
+        version = "0.6.0-dev.2"
+        dist = dist / "dev06.2"
+    elif dev06:
+        dist = dist / "dev06"
+    else:
+        dist = dist / base
+    dist.mkdir(parents=True, exist_ok=True)
+    binaries = binaries or dist / "binaries"
+    prefix = f"et-orbit-{version}-linux-amd64"
+    artifact = dist / (prefix + ".tar.gz")
+    sums = dist / "SHA256SUMS"
+    items = {}
+    for name in sorted(FILES | {"hub.example.json", "README.md"}):
+        if name in BINARIES:
+            data = (binaries / name).read_bytes()
+            if not data.startswith(b"\x7fELF\x02\x01") or data[18:20] != b"\x3e\x00":
+                raise ValueError("expected_linux_amd64")
+        else:
+            text = (root / name).read_text(encoding="utf-8-sig")
+            if version != base and name == "VERSION":
+                text = version + "\n"
+            if version != base and name == "README.md":
+                text = text.replace("Orbit " + base, "Orbit " + version).replace(
+                    f"et-orbit-{base}-linux-amd64", prefix)
+            data = text.encode()
+            if name.endswith(".py"):
+                compile(data, name, "exec")
+        items[name] = data
+    items["MANIFEST"] = "".join(f"{sha256(b).hexdigest()}  {n}\n" for n, b in items.items()).encode()
+
+    # Validate the candidate before exposing it. A regular build must never
+    # replace a previously verified release with new content under the same name.
+    with tempfile.TemporaryDirectory(dir=dist, prefix=".pack-") as work:
+        temp = Path(work) / artifact.name
+        with temp.open("wb") as dest, gzip.GzipFile(
+                filename="", mode="wb", fileobj=dest, mtime=0, compresslevel=6) as gz:
+            with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
+                for name, data in items.items():
+                    member = tarfile.TarInfo(prefix + "/" + name)
+                    member.size = len(data)
+                    member.mode = 0o755 if name in BINARIES | {"orbitctl.py"} else 0o644
+                    archive.addfile(member, BytesIO(data))
+        with tarfile.open(temp) as archive:
+            if archive.getnames() != [prefix + "/" + n for n in items]:
+                raise ValueError("unexpected_package_entries")
+            for entry in archive:
+                if not entry.isfile() or archive.extractfile(entry).read() != items[entry.name.split("/")[1]]:
+                    raise ValueError("invalid_package_entry")
+        checksum = sha256(temp.read_bytes()).hexdigest()
+        checksum_data = f"{checksum}  {artifact.name}\n".encode()
+        candidate_sums = Path(work) / sums.name
+        candidate_sums.write_bytes(checksum_data)
+        if ((artifact.exists() and sha256(artifact.read_bytes()).hexdigest() != checksum)
+                or (sums.exists() and sums.read_bytes() != checksum_data)):
+            raise ValueError("sealed_release_conflict: choose a new version for a different archive")
+        # Both paths live on the same volume. Hard links fail if a concurrent
+        # build has already created the destination.
+        if not artifact.exists():
+            artifact.hardlink_to(temp)
+        if not sums.exists():
+            sums.hardlink_to(candidate_sums)
+    return artifact
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--go", default="go", help="offline Go compiler executable")
+    targets = parser.add_mutually_exclusive_group()
+    targets.add_argument("--dev06", action="store_true", help="build a separate 0.6.0-dev archive")
+    targets.add_argument("--diagnostics", action="store_true", help="build 0.6.0-dev.2 with relay diagnostics")
+    targets.add_argument("--relay-recovery", action="store_true", help="build 0.6.0-dev.3 for relay recovery")
+    try:
+        options = parser.parse_args()
+        result = build(ROOT, options.go, dev06=options.dev06, diagnostics=options.diagnostics,
+                       relay_recovery=options.relay_recovery)
+    except ValueError as error:
+        parser.exit(1, f"FAIL {error}\n")
+    print("PASS", result.relative_to(ROOT), result.stat().st_size)

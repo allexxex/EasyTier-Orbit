@@ -1,0 +1,13 @@
+{
+  "role": "hub",
+  "device_url": "https://rooms.example.test:31443",
+  "device_listen": "0.0.0.0:18443",
+  "subnet_pool": "10.72.0.0/16",
+  "room_capacity": 32,
+  "relay_transport": "tcp",
+  "local_relay": "east",
+  "relays": [
+    {"id": "east", "listen": "0.0.0.0:21010", "endpoint": "192.0.2.15:32010"},
+    {"id": "west", "listen": "0.0.0.0:21010", "endpoint": "192.0.2.15:32011"}
+  ]
+}
