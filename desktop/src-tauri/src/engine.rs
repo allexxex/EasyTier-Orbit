@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::{
     Foundation::{
@@ -40,11 +40,12 @@ use windows_sys::Win32::{
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Threading::{
-            CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
-            OpenProcess, QueryFullProcessImageNameW, UpdateProcThreadAttribute,
-            WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
-            EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-            PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTUPINFOEXW,
+            CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+            InitializeProcThreadAttributeList, OpenProcess, QueryFullProcessImageNameW,
+            UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
+            CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            STARTUPINFOEXW,
         },
     },
 };
@@ -74,6 +75,8 @@ pub struct Engine {
 }
 
 struct Session {
+    build: String,
+    started: Instant,
     identity: [u8; 32],
     lease: String,
     process: Option<OwnedHandle>,
@@ -178,13 +181,7 @@ impl Engine {
     /// Fail before sending any registration request. Verify again and keep
     /// the files locked when actually launching the child process.
     pub(super) fn preflight(runtime: &Path) -> Result<(), String> {
-        verify(runtime).map(drop).map_err(|err| {
-            if err.kind() == io::ErrorKind::NotFound {
-                "core_missing".to_owned()
-            } else {
-                INTEGRITY.to_owned()
-            }
-        })
+        crate::versions::resolve(runtime).map(drop)
     }
 
     pub fn stop(&mut self) {
@@ -217,16 +214,58 @@ impl Engine {
                 return Ok(());
             }
         }
+        let crashed = self
+            .active
+            .as_ref()
+            .filter(|s| {
+                s.identity == identity
+                    && s.lease == lease
+                    && s.started.elapsed().as_secs() < 30
+                    && s.process.as_ref().is_some_and(|h| !alive(h))
+            })
+            .map(|s| s.build.clone());
         self.stop();
-        let pinned = verify(runtime).map_err(|_| INTEGRITY)?;
+        let image = crashed
+            .as_deref()
+            .and_then(|id| crate::versions::failed(runtime, id).ok())
+            .map(Ok)
+            .unwrap_or_else(|| crate::versions::resolve(runtime))
+            .map_err(|_| INTEGRITY)?;
+        let id = image.id.clone();
+        let launch = |this: &mut Self, image| {
+            this.launch(image, identity, device_id, hostname, config_server, lease)
+        };
+        match launch(self, image) {
+            Err(e) if e == START && lease.is_empty() => {
+                let Ok(previous) = crate::versions::failed(runtime, &id) else {
+                    return Err(e);
+                };
+                launch(self, previous)
+            }
+            result => result,
+        }
+    }
+
+    fn launch(
+        &mut self,
+        image: crate::versions::Image,
+        identity: [u8; 32],
+        device_id: &str,
+        hostname: &str,
+        config_server: &str,
+        lease: &str,
+    ) -> Result<(), String> {
+        let runtime = &image.path;
         let (job, existing) = job_handle(lease).map_err(|_| START)?;
         let workspace = Workspace::open(runtime, lease, existing).map_err(|_| START)?;
         let mut session = Session {
+            build: image.id,
+            started: Instant::now(),
             identity,
             lease: lease.to_owned(),
             process: None,
             job: Some(job),
-            _pinned: pinned,
+            _pinned: image.locks,
             _workspace: workspace,
         };
         let job = session.job.as_ref().ok_or(START)?;
@@ -237,7 +276,13 @@ impl Engine {
         }
         let workspace = &session._workspace;
         let mut environment = child_environment(device_id, hostname, config_server, &workspace.0)?;
-        let launched = spawn(&runtime.join(CORE), &workspace.0, &mut environment, job);
+        let launched = spawn(
+            &runtime.join(CORE),
+            &workspace.0,
+            &mut environment,
+            job,
+            false,
+        );
         environment.fill(0);
         let process = launched.map_err(|_| START)?;
         // Catch immediate loader/argument failures. Network readiness comes
@@ -264,7 +309,7 @@ fn fingerprint(id: &str, name: &str, config: &str) -> Result<[u8; 32], String> {
     Ok(hash.finalize().into())
 }
 
-fn verify(runtime: &Path) -> io::Result<Vec<File>> {
+pub(crate) fn verify_pins(runtime: &Path, pins: &[(&str, &str); 3]) -> io::Result<Vec<File>> {
     if !runtime.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -280,7 +325,7 @@ fn verify(runtime: &Path) -> io::Result<Vec<File>> {
     // Retain the opened handles so the verified files cannot be swapped
     // between hashing, process creation and a later DLL load.
     let mut locks = vec![directory];
-    for (name, expected) in PINNED {
+    for &(name, expected) in pins {
         locks.push(verified_file(&runtime.join(name), expected)?);
     }
     Ok(locks)
@@ -522,11 +567,46 @@ fn job_handle(lease: &str) -> io::Result<(OwnedHandle, bool)> {
     Ok((job, false))
 }
 
+// Use the same kill-on-close Windows job as actual sessions. No server
+// identity, application environment, inherited stdio or RPC listener.
+pub(crate) fn probe_version(dir: &Path) -> Result<(), String> {
+    let workspace = Workspace::create().map_err(|_| START)?;
+    let (job, _) = job_handle("").map_err(|_| START)?;
+    let windows = std::env::var_os("SystemRoot").ok_or(START)?;
+    let mut environment = Vec::new();
+    for (key, value) in [
+        ("LOCALAPPDATA", workspace.0.as_os_str()),
+        ("SystemRoot", windows.as_os_str()),
+        ("TEMP", workspace.0.as_os_str()),
+        ("TMP", workspace.0.as_os_str()),
+        ("USERPROFILE", workspace.0.as_os_str()),
+        ("windir", windows.as_os_str()),
+    ] {
+        environment.extend(key.encode_utf16());
+        environment.push(b'=' as u16);
+        environment.extend(value.encode_wide());
+        environment.push(0);
+    }
+    environment.push(0);
+    let process =
+        spawn(&dir.join(CORE), &workspace.0, &mut environment, &job, true).map_err(|_| START)?;
+    let mut code = 1;
+    // The owned process and job stay live for the entire bounded probe.
+    if unsafe { WaitForSingleObject(process.as_raw_handle(), 8000) } != 0
+        || unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0
+        || code != 0
+    {
+        return Err(START.into());
+    }
+    Ok(())
+}
+
 fn spawn(
     exe: &Path,
     workspace: &Path,
     environment: &mut [u16],
     job: &OwnedHandle,
+    version_only: bool,
 ) -> io::Result<OwnedHandle> {
     // Session-zero cores have a system default DACL. A returning elevated
     // desktop only needs limited image queries and waits on the process.
@@ -542,11 +622,19 @@ fn spawn(
     };
     let image = wide(exe.as_os_str());
     let cwd = wide(workspace.as_os_str());
-    let rpc = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let args = format!(
-        "{CORE} --rpc-portal {} --file-log-level off --console-log-level off",
-        rpc.local_addr()?
-    );
+    let rpc = if version_only {
+        None
+    } else {
+        Some(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)
+    };
+    let args = if let Some(rpc) = &rpc {
+        format!(
+            "{CORE} --rpc-portal {} --file-log-level off --console-log-level off",
+            rpc.local_addr()?
+        )
+    } else {
+        format!("{CORE} --version")
+    };
     let mut line = wide(OsStr::new(&args));
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;

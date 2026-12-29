@@ -2,7 +2,7 @@ import { computed, shallowRef, watch, type Ref } from 'vue'
 import type { ServiceMode } from './api'
 import type { Server } from './servers'
 
-export const version = '0.9.0'
+export const version = '0.10.0'
 export const statuses = {
   idle: ['未连接', '在服务器列表选择连接。'],
   admin: ['仅管理', '未设置设备接入地址。'],
@@ -74,6 +74,7 @@ export function health(
   servers: Server[],
   current: Ref<Server>,
   mode: Ref<ServiceMode | undefined>,
+  coreVersion: () => string = () => '',
 ) {
   const updates = computed(() => {
     const all = [...servers]
@@ -128,7 +129,7 @@ export function health(
     // Explicit allowlist. Don't spread profiles, snapshots, or backend errors.
     return JSON.stringify({
       version,
-      core: '2.7.2',
+      core: coreVersion() || 'unknown',
       service: service.value,
       servers: observed.value.map(({ state, latency_ms, events }) => ({
         state,

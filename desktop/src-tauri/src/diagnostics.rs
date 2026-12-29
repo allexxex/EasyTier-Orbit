@@ -54,7 +54,8 @@ fn sanitize(input: &str) -> Result<Vec<u8>, ()> {
     }
     let r: Report = serde_json::from_str(input).map_err(|_| ())?;
     if r.version != env!("CARGO_PKG_VERSION")
-        || r.core != "2.7.2"
+        || !(matches!(r.core.as_str(), "custom" | "unknown")
+            || crate::versions::official_version(&r.core))
         || !matches!(
             r.service.as_str(),
             "unknown" | "portable" | "off" | "running" | "stopped"
@@ -98,7 +99,12 @@ mod tests {
             "servers":[{"state":"connected","latency_ms":null,"events":[{"state":"auth","age_s":142}]}]});
         let raw = safe.to_string();
         assert!(sanitize(&raw).is_ok());
+        for version in ["custom", "unknown", "2.7.3", "2.6.4"] {
+            assert!(sanitize(&raw.replace("2.7.2", version)).is_ok());
+        }
         for bad in [
+            raw.replace("2.7.2", "C:/local-core"),
+            raw.replace("2.7.2", "2.7.3+private"),
             raw.replace("connected", "192.0.2.51"),
             raw.replace("142", "90000"),
             raw.replace("\"events\":", "\"password\":\"private\",\"events\":"),

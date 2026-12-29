@@ -125,8 +125,10 @@ const draft = reactive<Profile>({ name: '', device: '', admin: '' })
 const editing = ref<Server>()
 const saving = ref(false)
 const mode = ref<ServiceMode>()
-const diagnostics = health(servers, active, mode)
 const core = useCore()
+const diagnostics = health(servers, active, mode, () => core.version)
+const coreTitle = computed(() => core.version === 'custom' ? '自定义' : core.version || '未选择')
+const coreLocked = computed(() => switching.value || servers.some(s => s.active || !!s.pending || s.syncing) || !!busy.value)
 const fromSettings = ref(false)
 const needsCore = computed(() => core.state === 'missing' || core.state === 'invalid')
 const updates = useUpdates()
@@ -623,6 +625,10 @@ onMounted(async () => {
   if (!demo) {
     const startupCore = core.perform('check')
     unsub.push(await on('tray-disconnect', forgetAll), await on('private-lock', hide))
+    unsub.push(await on('core-changed', async () => {
+      await core.perform('check')
+      if (core.lastRollback) notify('内核启动或校验失败，已自动回退')
+    }))
     document.addEventListener('visibilitychange', privateOnHide)
     try {
       mode.value = await serviceMode()
@@ -633,6 +639,7 @@ onMounted(async () => {
       notify(message(e))
     }
     await startupCore
+    core.startChecks(!!mode.value?.installed)
     if (active.value.admin && !active.value.device) admin.value = true
     // A freshly extracted portable copy can share the previous version's
     // profile. Don't dispatch resume/disconnect or rewrite the saved profile
@@ -956,7 +963,7 @@ onUnmounted(() => {
       >
       <span v-if="data && !admin"><Monitor />{{ data.hostname }}</span>
       <button v-else class="version" data-testid="core-footer" :disabled="!!busy" @click="open('core')">
-        EasyTier Core 2.7.2 · {{ core.label }}
+        EasyTier Core {{ coreTitle }} · {{ core.lastRollback ? '已回退' : core.updateAvailable ? '有新版' : core.label }}
       </button>
     </footer>
     <dialog
@@ -1073,7 +1080,7 @@ onUnmounted(() => {
           <p v-else class="empty-roster">此房间仅显示在线人数。</p>
         </section>
         <HealthPanel v-if="dialog==='health'" :diagnostics="diagnostics" :selected="active" :servers="servers" :recovering="mode?.recovering" @refresh="refreshHealth" @back="open('settings')" />
-        <CorePanel v-if="dialog === 'core'" :core="core" :installed="!!mode?.installed" :from-settings="fromSettings"
+        <CorePanel v-if="dialog === 'core'" :core="core" :installed="!!mode?.installed" :from-settings="fromSettings" :connected="coreLocked"
           :waiting="remember ? waiting.length : 0" @resume="resumeSaved" @back="fromSettings ? open('settings') : close()" />
         <UpdatePanel v-if="dialog==='updates'" :updates="updates" @back="open('settings')" />
         <section v-if="dialog === 'settings' && modePrompt" data-testid="service-confirm">
@@ -1166,7 +1173,7 @@ onUnmounted(() => {
             <ShieldCheck />{{ active.admin ? '修改管理地址' : '配置管理控制台' }}<ChevronRight />
           </button>
           <button class="option" data-testid="core-settings" @click="open('core')">
-            <Cpu />EasyTier 内核<span class="mode-state" :class="{ live: !core.needed }">{{ core.label }}<ChevronRight /></span>
+            <Cpu />EasyTier 内核<span class="mode-state" :class="{ live: !core.needed }">{{ core.updateAvailable ? '可更新至 ' + core.updateAvailable : core.lastRollback ? '已回退' : core.label }}<ChevronRight /></span>
           </button>
           <div class="tools">
             <button data-testid="diagnostics" @click="open('health')"><Activity />网络诊断</button>
@@ -1186,7 +1193,7 @@ onUnmounted(() => {
           </button>
           <button class="option" v-if="!demo" @click="win('quit')"><LogOut />退出 EasyTier Orbit</button>
           <p v-if="error" role="alert">{{ error }}</p>
-          <p class="about">EasyTier Orbit {{ version }} · Core 2.7.2</p>
+          <p class="about">EasyTier Orbit {{ version }} · Core {{ coreTitle }}</p>
         </section>
 
         <section v-if="dialog === 'servers'">

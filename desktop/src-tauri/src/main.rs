@@ -1,5 +1,6 @@
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
+mod catalog;
 mod diagnostics;
 mod download;
 mod engine;
@@ -10,7 +11,10 @@ mod service;
 mod shell;
 mod tray;
 mod update;
+mod versions;
 
+#[cfg(all(test, not(feature = "installed")))]
+mod core_versions_test;
 #[cfg(all(test, not(feature = "installed")))]
 mod core_window_test;
 #[cfg(test)]

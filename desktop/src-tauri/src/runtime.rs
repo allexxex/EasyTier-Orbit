@@ -26,7 +26,7 @@ const SOURCE: &str = "core_source";
 const EXISTS: &str = "core_exists";
 const WRITE: &str = "core_write";
 
-fn app_dir() -> Result<PathBuf, String> {
+pub(crate) fn app_dir() -> Result<PathBuf, String> {
     // On Windows the Tauri resource directory is the executable's parent.
     std::env::current_exe()
         .ok()
@@ -73,7 +73,7 @@ fn import_from(action: impl FnOnce(&Path) -> Result<(), &'static str>) -> Result
     Ok("ready".into())
 }
 
-fn local_path(source: &str) -> Result<&Path, &'static str> {
+pub(crate) fn local_path(source: &str) -> Result<&Path, &'static str> {
     let path = Path::new(source);
     // Only ordinary rooted DOS paths. Reject device namespaces, UNC, alternate
     // data streams and segments Win32 would silently reinterpret.
@@ -102,7 +102,7 @@ fn lock_dir(path: &Path, access: u32) -> io::Result<File> {
     Ok(directory)
 }
 
-fn lock_tree(path: &Path) -> io::Result<Vec<File>> {
+pub(crate) fn lock_tree(path: &Path) -> io::Result<Vec<File>> {
     let letter = match path.components().next() {
         Some(Component::Prefix(p)) if path.is_absolute() => match p.kind() {
             Prefix::Disk(c) | Prefix::VerbatimDisk(c) => c,
@@ -167,11 +167,20 @@ fn publish<R: Read>(
 ) -> Result<(), &'static str> {
     check_destination(app)?;
     let target = app.join("core");
+    publish_at(app, &target, inputs, pins)
+}
+
+pub(super) fn publish_at<R: Read>(
+    app: &Path,
+    target: &Path,
+    inputs: [R; 3],
+    pins: &[(&str, &str); 3],
+) -> Result<(), &'static str> {
     let mut stage = Stage::create(app).map_err(|_| WRITE)?;
     for (&(name, digest), mut input) in pins.iter().zip(inputs) {
         stage.copy(name, &mut input, digest).map_err(|_| WRITE)?;
     }
-    stage.commit(&target).map_err(|e| {
+    stage.commit(target).map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists || fs::symlink_metadata(&target).is_ok() {
             EXISTS
         } else {

@@ -59,28 +59,120 @@ fn check_view(window: &WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) async fn core_status(window: WebviewWindow) -> Result<String, String> {
+pub(crate) async fn core_status(window: WebviewWindow) -> Result<Value, String> {
     check_view(&window)?;
-    tauri::async_runtime::spawn_blocking(crate::runtime::status)
+    tauri::async_runtime::spawn_blocking(crate::versions::status)
         .await
         .map_err(|_| "core_check")?
+}
+
+#[tauri::command]
+async fn core_versions(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    manager: State<'_, crate::versions::Manager>,
+    action: String,
+    id: String,
+) -> Result<Value, String> {
+    use crate::{catalog, versions};
+    check_view(&window)?;
+    if cfg!(feature = "installed") {
+        return Err("core_installed".into());
+    }
+    if id.len() > 64 {
+        return Err("invalid_request".into());
+    }
+    if action == "list" && id.is_empty() {
+        let mut releases = manager.releases.try_lock().map_err(|_| "core_busy")?;
+        *releases = catalog::fetch().await?;
+        return Ok(serde_json::json!(*releases));
+    }
+    let guard = IMPORTING.try_lock().map_err(|_| "core_busy")?;
+    if action == "cancel" {
+        let mut pending = manager.preview.lock().await;
+        if pending.as_ref().is_some_and(|p| p.matches(&id)) {
+            *pending = None
+        }
+        return Ok(Value::Null);
+    }
+    drop(session.service.core_change().await?);
+    if action == "preview" && id.is_empty() {
+        *manager.preview.lock().await = None;
+        let owner = window.hwnd().map_err(|_| "picker_failed")?.0 as isize;
+        let preview = tauri::async_runtime::spawn_blocking(move || {
+            crate::picker::pick(owner)?
+                .map(versions::Preview::open)
+                .transpose()
+        })
+        .await
+        .map_err(|_| "core_source")??;
+        let view = preview
+            .as_ref()
+            .map(versions::Preview::view)
+            .unwrap_or(Value::Null);
+        *manager.preview.lock().await = preview;
+        return Ok(view);
+    }
+    let bytes = if action == "download" {
+        let release = manager
+            .releases
+            .lock()
+            .await
+            .iter()
+            .find(|r| r.version == id && r.compatible)
+            .cloned()
+            .ok_or("core_incompatible")?;
+        Some(catalog::download(&release).await?)
+    } else {
+        None
+    };
+    let preview = if action == "import" {
+        manager.preview.lock().await.take()
+    } else {
+        None
+    };
+    // Do not hold a server lock over a download or the folder picker.
+    let lease = session.service.core_change().await?;
+    let base = session.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Cancellation of the IPC future must not unlock a running activation.
+        let _lease = lease;
+        let _guard = guard;
+        match action.as_str() {
+            "download" => versions::install(&base, &id, bytes.ok_or("core_download_invalid")?),
+            "import" => preview.ok_or("core_custom_changed")?.confirm(&base, &id),
+            "select" => versions::select(&base, &id, false),
+            "rollback" => versions::select(&base, &id, true),
+            "remove" => versions::remove(&base, &id),
+            _ => Err("invalid_request".into()),
+        }
+    })
+    .await
+    .map_err(|_| "core_write")?
 }
 
 // A path never crosses the webview boundary. Only the folder picked by the
 // user in this operation can be used, and only one picker may be open.
 #[tauri::command]
-async fn import_core(window: WebviewWindow) -> Result<Option<String>, String> {
+async fn import_core(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+) -> Result<Option<String>, String> {
     check_view(&window)?;
     if cfg!(feature = "installed") {
         return Err("core_installed".into());
     }
     let guard = IMPORTING.try_lock().map_err(|_| "core_busy")?;
+    drop(session.service.core_change().await?);
     let owner = window.hwnd().map_err(|_| "picker_failed")?.0 as isize;
+    let path = tauri::async_runtime::spawn_blocking(move || crate::picker::pick(owner))
+        .await
+        .map_err(|_| "picker_failed")??;
+    let Some(path) = path else { return Ok(None) };
+    let lease = session.service.core_change().await?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
         let _guard = guard;
-        let Some(path) = crate::picker::pick(owner)? else {
-            return Ok(None);
-        };
         crate::runtime::import(path.to_str().ok_or("core_source")?).map(Some)
     })
     .await
@@ -88,13 +180,16 @@ async fn import_core(window: WebviewWindow) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-async fn download_core(window: WebviewWindow) -> Result<String, String> {
+async fn download_core(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+) -> Result<String, String> {
     check_view(&window)?;
     if cfg!(feature = "installed") {
         return Err("core_installed".into());
     }
     let _guard = IMPORTING.try_lock().map_err(|_| "core_busy")?;
-    crate::download::download().await
+    crate::download::download(&session.service).await
 }
 
 #[tauri::command]
@@ -161,10 +256,14 @@ async fn device(
     payload: Value,
 ) -> Result<Value, String> {
     check_view(&window)?;
-    session
+    let result = session
         .service
         .device(&session.core, base, action, payload)
-        .await
+        .await;
+    if crate::versions::changed() {
+        let _ = window.emit("core-changed", ());
+    }
+    result
 }
 
 #[tauri::command]
@@ -394,10 +493,12 @@ pub fn run() {
         )
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(crate::update::Updater::default())
+        .manage(crate::versions::Manager::default())
         .invoke_handler(tauri::generate_handler![
             device,
             admin,
             core_status,
+            core_versions,
             import_core,
             download_core,
             network_check,
@@ -415,7 +516,7 @@ pub fn run() {
         .setup(|app| {
             app.manage(Session {
                 service: Service::default(),
-                core: app.path().resource_dir()?.join("core"),
+                core: crate::runtime::app_dir()?.join("core"),
             });
             tray(app)?;
             if env::args_os().nth(1).is_some_and(|arg| arg == START_ARG) {

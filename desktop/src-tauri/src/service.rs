@@ -20,7 +20,7 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
 pub struct Service {
-    migration: tokio::sync::RwLock<()>,
+    migration: Arc<tokio::sync::RwLock<()>>,
     client: OnceLock<Result<reqwest::Client>>,
     devices: Mutex<Devices>,
     vault: Mutex<Vault>,
@@ -146,6 +146,22 @@ fn registration(host: &str, required: bool, payload: &Value) -> Result<Value> {
 }
 
 impl Service {
+    // An in-flight connection holds a read lease. The write lease also keeps
+    // new registrations out while changing the selected executable.
+    pub async fn core_change(&self) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>> {
+        let lease = self
+            .migration
+            .clone()
+            .try_write_owned()
+            .map_err(|_| "core_connected")?;
+        let mut devices = self.devices.lock().await;
+        devices.prune();
+        if !devices.slots.is_empty() {
+            return Err("core_connected".into());
+        }
+        Ok(lease)
+    }
+
     pub async fn check_device(&self, raw: &str) -> Result<()> {
         let base = http::origin(raw)?;
         self.health(&base, "device").await.map(|_| ())
@@ -456,6 +472,28 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn version_switch_must_not_interrupt_active_or_connecting_devices() {
+        let service = Service::default();
+        let read = service.migration.read().await;
+        assert!(matches!(service.core_change().await,Err(e) if e=="core_connected"));
+        drop(read);
+        let slot = service
+            .devices
+            .lock()
+            .await
+            .acquire("https://example.test", "register")
+            .unwrap();
+        assert!(service.core_change().await.is_err());
+        slot.state.lock().await.status = Status::Online;
+        drop(slot);
+        assert!(service.core_change().await.is_err());
+        service.devices.lock().await.disconnect("").await;
+        let switch = service.core_change().await.unwrap();
+        assert!(service.migration.try_read().is_err());
+        drop(switch);
+        assert!(service.migration.try_read().is_ok());
+    }
 
     #[test]
     fn invitations_are_https_and_contain_only_an_origin_and_room_code() {

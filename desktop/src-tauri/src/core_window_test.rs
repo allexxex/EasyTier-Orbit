@@ -7,13 +7,13 @@ use std::{env, path::PathBuf, time::Duration};
 use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[tauri::command]
-async fn core_status(window: WebviewWindow) -> Result<String, String> {
+async fn core_status(window: WebviewWindow) -> Result<serde_json::Value, String> {
     shell::core_status(window).await
 }
 
 #[tauri::command]
 async fn import_core(window: WebviewWindow) -> Result<Option<String>, String> {
-    if shell::core_status(window).await? != "missing" {
+    if shell::core_status(window).await?["status"] != "missing" {
         return Err("core_exists".into());
     }
     let path = env::var("ORBIT_TEST_CORE").map_err(|_| "core_source")?;

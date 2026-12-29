@@ -143,7 +143,14 @@ pub async fn inspect(
     let local = tauri::async_runtime::spawn_blocking(move || {
         let result = interfaces().map(|ips| matches(&rooms, &ips));
         Report {
-            core: crate::runtime::status().unwrap_or_else(|_| "unknown".to_owned()),
+            core: crate::versions::status()
+                .ok()
+                .and_then(|data| {
+                    data.as_str()
+                        .or_else(|| data["status"].as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| "unknown".to_owned()),
             elevated: elevated(),
             expected: rooms.len(),
             matched: result.map(|x| x.0),

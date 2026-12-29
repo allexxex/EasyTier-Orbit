@@ -143,7 +143,7 @@ fn read_record(zip: &[u8], record: &Record, pin: (&str, &str)) -> Result<Vec<u8>
     Ok(expanded)
 }
 
-fn unpack(bytes: &[u8]) -> Result<[Vec<u8>; 3], &'static str> {
+pub(crate) fn unpack(bytes: &[u8]) -> Result<[Vec<u8>; 3], &'static str> {
     if bytes.len() != BYTES || format!("{:x}", Sha256::digest(bytes)) != DIGEST {
         return Err(INVALID);
     }
@@ -154,11 +154,12 @@ fn unpack(bytes: &[u8]) -> Result<[Vec<u8>; 3], &'static str> {
     ])
 }
 
-pub async fn download() -> Result<String, String> {
+pub async fn download(service: &crate::service::Service) -> Result<String, String> {
     if cfg!(feature = "installed") {
         return Err("core_installed".into());
     }
     let _guard = BUSY.try_lock().map_err(|_| "core_busy")?;
+    drop(service.core_change().await?);
     match tokio::task::spawn_blocking(runtime::status)
         .await
         .map_err(|_| "core_write")??
@@ -171,7 +172,9 @@ pub async fn download() -> Result<String, String> {
     let bytes = tokio::time::timeout(Duration::from_secs(150), fetch())
         .await
         .map_err(|_| NETWORK)??;
+    let lease = service.core_change().await?;
     tokio::task::spawn_blocking(move || {
+        let _lease = lease;
         let files = unpack(&bytes)?;
         drop(bytes);
         runtime::import_download(files)
