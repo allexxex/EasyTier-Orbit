@@ -2,7 +2,7 @@
 // No private key file, network traffic, installer execution or release output.
 import assert from 'node:assert/strict'
 import { createPrivateKey, createPublicKey, verify } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,7 +35,9 @@ for (const bytes of [-1,0,1.1,768*1024*1024+1])
   assert.throws(() => envelope({...meta,bytes},pem,pinned,1), /metadata/)
 assert.throws(() => envelope(meta,pem,'00'.repeat(32),1), /key_mismatch/)
 assert.throws(() => envelope({...meta,sha256:'not-a-digest'},pem,pinned,1), /metadata/)
-const work = mkdtempSync(join(tmpdir(),'orbit-feed-test-'))
+// Windows runners may expose TEMP with short names or different casing.
+// Give the fixture a canonical path so inspect() reaches the digest check.
+const work = mkdtempSync(join(realpathSync.native(tmpdir()),'orbit-feed-test-'))
 try {
   writeFeed(work,raw)
   assert.throws(() => writeFeed(work,'other'),{code:'EEXIST'})

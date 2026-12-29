@@ -73,15 +73,15 @@ jobs:
           if ($LASTEXITCODE) { throw 'Dependency installation failed' }
           rustup show active-toolchain
           cargo fetch --manifest-path desktop/src-tauri/Cargo.toml --locked
+      - name: Check update metadata and portable UI
+        working-directory: desktop
+        run: pnpm run test
       - name: Build offline and test Rust
         run: |
           ./desktop/scripts/build.ps1
           cargo test --locked --offline --release --manifest-path desktop/src-tauri/Cargo.toml
       - name: Check ZIP contents, checksums and import guards
         run: ./desktop/tests/package.ps1 -ArchiveOnly
-      - name: Check update metadata and portable UI
-        working-directory: desktop
-        run: pnpm run test
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: orbit-windows-x64
