@@ -42,7 +42,7 @@ Get-Content .\SHA256SUMS
 | [Windows 客户端](desktop/) | 同时管理多台服务器、切换房间、查看成员、网络诊断、访问原生管理入口 |
 | [Web 管理端](web/) | 管理设备、房间、成员、访问规则和中继设置 |
 | [Go 后端](backend/) | 提供独立的设备接入和管理 API，处理报到、房间成员关系和配置下发 |
-| [Linux 部署工具](deploy/) | 搭建控制端与中继节点。服务端包版本为 0.6.0，使用 EasyTier 2.6.4 配套工具 |
+| [Linux 一键安装](deploy/#一键安装) | Orbit 0.10.0 管理端、Web 和设备网关。支持外置中继或同机启动原版 EasyTier 2.6.4 |
 
 设备接入地址、管理地址与中继地址各有用途。Orbit 需要配套后端，不能将原版配置链接或中继地址直接当作设备接入地址。新部署请先用独立测试环境，并选择与现有局域网不重叠的虚拟网段。
 
@@ -71,7 +71,12 @@ pnpm --dir web run build
 cd backend
 go test -mod=readonly ./...
 go build -mod=readonly ./cmd/...
+cd ..
+python3 -IB -m unittest discover -s deploy/tests
+python3 -IB deploy/pack.py
 ```
+
+输出位于 `deploy/dist/0.10.0/`。服务器只需上传 `orbit-hub.run`。Windows 的 `Copy-Hub-Command.cmd` 需要同目录下的 `SHA256SUMS` 和 `orbit-hub.run`，双击后仅复制二号机安装命令。详见[部署手册](deploy/README.md)。
 
 ## 测试范围与使用边界
 

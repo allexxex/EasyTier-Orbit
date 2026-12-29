@@ -33,7 +33,7 @@ BASE = {"PATH": PATH, "LANG":"C.UTF-8", "NO_PROXY":"*"}
 ROLES = ["host", "web", "rooms", "relay", "edge"]
 NAMES = [f"et-orbit-{key}.service" for key in ROLES] + [TARGET]
 VERSION = (SRC / "VERSION").read_text().strip()
-SUPPORTED_VERSION = r"(?:0\.5\.[0-9]+|0\.6\.0(?:-dev(?:\.[23])?)?)"
+SUPPORTED_VERSION = r"(?:0\.5\.[0-9]+|0\.(?:6|10)\.0(?:-dev(?:\.[23])?)?)"
 UPSTREAM = ["easytier.service", "easytier-web.service"]
 
 
@@ -72,7 +72,7 @@ def inputs(source, plan, upstream):
     items = {}
     for line in manifest:
         h, sep, name = line.partition("  ")
-        require(sep and name in FILES | {"hub.example.json","README.md"} and name not in items,
+        require(sep and name in FILES | {"hub.example.json","README.md","hub.py","promote.py"} and name not in items,
                 "manifest_unexpected_entry")
         require(digest(source/name) == h, "package_digest")
         items[name] = source/name
@@ -427,7 +427,7 @@ def release_path(link):
     return p
 
 
-def preflight(plan, cert, key):
+def check_site(plan):
     for path in [OPT, ETC, DATA, Path(RUN)]:
         require(not os.path.lexists(path), "existing_orbit_path")
     units_unused()
@@ -437,6 +437,10 @@ def preflight(plan, cert, key):
     require(all(cmd("getent", db, USER, check=False).returncode==2 for db in ("passwd","group")),
             "user_or_group_collision")
     collision_check(plan)
+
+
+def preflight(plan, cert, key):
+    check_site(plan)
     check_tls(plan,cert,key,SRC/"orbit-edge")
 
 

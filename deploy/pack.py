@@ -14,9 +14,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from layout import FILES
+from onefile import make_installer
 
 BINARIES = {"orbit-edge", "et-rooms"}
-DEV_VERSION = "0.6.0-dev"
 
 
 def check_console(bundle):
@@ -53,27 +53,18 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
     if sum(bool(target) for target in (dev06, diagnostics, relay_recovery)) > 1:
         raise ValueError("ambiguous_build_target")
     base = (root / "VERSION").read_text().strip()
-    if base != "0.6.0":
+    if base != "0.10.0":
         raise ValueError("unexpected_base_version")
-    version = DEV_VERSION if dev06 else base
-    dist = root / "dist"
-    if relay_recovery:
-        version = "0.6.0-dev.3"
-        dist = dist / "dev06.3"
-    elif diagnostics:
-        version = "0.6.0-dev.2"
-        dist = dist / "dev06.2"
-    elif dev06:
-        dist = dist / "dev06"
-    else:
-        dist = dist / base
+    suffix = "-dev.3" if relay_recovery else "-dev.2" if diagnostics else "-dev" if dev06 else ""
+    version = base + suffix
+    dist = root / "dist" / version
     dist.mkdir(parents=True, exist_ok=True)
     binaries = binaries or dist / "binaries"
     prefix = f"et-orbit-{version}-linux-amd64"
     artifact = dist / (prefix + ".tar.gz")
     sums = dist / "SHA256SUMS"
     items = {}
-    for name in sorted(FILES | {"hub.example.json", "README.md"}):
+    for name in sorted(FILES | {"hub.example.json", "README.md","hub.py","promote.py"}):
         if name in BINARIES:
             data = (binaries / name).read_bytes()
             if not data.startswith(b"\x7fELF\x02\x01") or data[18:20] != b"\x3e\x00":
@@ -109,17 +100,31 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
             for entry in archive:
                 if not entry.isfile() or archive.extractfile(entry).read() != items[entry.name.split("/")[1]]:
                     raise ValueError("invalid_package_entry")
-        checksum = sha256(temp.read_bytes()).hexdigest()
-        checksum_data = f"{checksum}  {artifact.name}\n".encode()
+        archive_bytes = temp.read_bytes()
+        checksum = sha256(archive_bytes).hexdigest()
+        installer = dist/"orbit-hub.run"
+        runner = make_installer(archive_bytes, prefix, list(items))
+        helper = dist/"Copy-Hub-Command.cmd"
+        helper_bytes = (root/helper.name).read_bytes()
+        checksum_data = (f"{checksum}  {artifact.name}\n"
+                         f"{sha256(runner).hexdigest()}  {installer.name}\n"
+                         f"{sha256(helper_bytes).hexdigest()}  {helper.name}\n").encode()
         candidate_sums = Path(work) / sums.name
         candidate_sums.write_bytes(checksum_data)
         if ((artifact.exists() and sha256(artifact.read_bytes()).hexdigest() != checksum)
+                or (installer.exists() and installer.read_bytes()!=runner)
+                or (helper.exists() and helper.read_bytes()!=helper_bytes)
                 or (sums.exists() and sums.read_bytes() != checksum_data)):
             raise ValueError("sealed_release_conflict: choose a new version for a different archive")
         # Both paths live on the same volume. Hard links fail if a concurrent
         # build has already created the destination.
         if not artifact.exists():
             artifact.hardlink_to(temp)
+        for path, content in ((installer, runner), (helper, helper_bytes)):
+            if not path.exists():
+                candidate = Path(work)/path.name
+                candidate.write_bytes(content)
+                path.hardlink_to(candidate)
         if not sums.exists():
             sums.hardlink_to(candidate_sums)
     return artifact
@@ -129,9 +134,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--go", default="go", help="offline Go compiler executable")
     targets = parser.add_mutually_exclusive_group()
-    targets.add_argument("--dev06", action="store_true", help="build a separate 0.6.0-dev archive")
-    targets.add_argument("--diagnostics", action="store_true", help="build 0.6.0-dev.2 with relay diagnostics")
-    targets.add_argument("--relay-recovery", action="store_true", help="build 0.6.0-dev.3 for relay recovery")
+    targets.add_argument("--dev", "--dev06", dest="dev06", action="store_true", help="build a separate development archive")
+    targets.add_argument("--diagnostics", action="store_true", help="build a dev.2 archive with relay diagnostics")
+    targets.add_argument("--relay-recovery", action="store_true", help="build a dev.3 archive for relay recovery")
     try:
         options = parser.parse_args()
         result = build(ROOT, options.go, dev06=options.dev06, diagnostics=options.diagnostics,

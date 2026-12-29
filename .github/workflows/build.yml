@@ -42,6 +42,23 @@ jobs:
         run: |
           go test -mod=readonly ./...
           CGO_ENABLED=0 go build -mod=readonly ./cmd/...
+      - name: Verify one-file Debian installer and offline checksums
+        run: |
+          python3 -IB -m unittest discover -s deploy/tests
+          python3 -IB deploy/pack.py
+          cd "deploy/dist/$(cat deploy/VERSION)"
+          sha256sum -c SHA256SUMS
+          bash -n orbit-hub.run
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: orbit-hub-debian13-amd64
+          path: |
+            deploy/dist/*/orbit-hub.run
+            deploy/dist/*/Copy-Hub-Command.cmd
+            deploy/dist/*/et-orbit-*-linux-amd64.tar.gz
+            deploy/dist/*/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
 
   portable:
     name: Windows x64 portable and Lite installer
