@@ -394,6 +394,7 @@ onBeforeUnmount(() => {
           :settings="details.settings"
           :relay="details.relay"
           :failure="error"
+          :owner="owner"
           :busy="busy"
           :mutate="mutate"
         />

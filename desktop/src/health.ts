@@ -2,7 +2,7 @@ import { computed, shallowRef, watch, type Ref } from 'vue'
 import type { ServiceMode } from './api'
 import type { Server } from './servers'
 
-export const version = '0.11.5'
+export const version = '0.11.6'
 export const statuses = {
   idle: ['未连接', '在服务器列表选择连接。'],
   admin: ['仅管理', '未设置设备接入地址。'],

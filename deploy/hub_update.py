@@ -29,6 +29,7 @@ MANIFEST_NAME = "hub-update.json"
 MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_EXPANDED = 128 * 1024 * 1024
 SCHEMA = 3
+DEPLOYMENT_FORMAT = 2
 SERVICE = "et-orbit-update.service"
 TIMER = "et-orbit-update.timer"
 POLICY_NAME = "hub-update-policy.json"
@@ -61,6 +62,149 @@ Unit=et-orbit-update.service
 [Install]
 WantedBy=timers.target
 """
+
+
+
+# The socket is root-owned, local only, and completely separate from the
+# hub target. It exposes no shell, file path, command, URL or version input.
+PANEL_SOCKET = "et-orbit-update-panel.socket"
+PANEL_SERVICE = "et-orbit-update-panel@.service"
+PANEL_SOCKET_TEXT = """[Unit]
+Description=Orbit local signed-update request socket
+
+[Socket]
+ListenStream=/run/et-orbit-update-panel.sock
+SocketUser=root
+SocketGroup=et-orbit
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+Backlog=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+"""
+PANEL_SERVICE_TEXT = """[Unit]
+Description=Orbit signed update request worker
+
+[Service]
+Type=exec
+User=root
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+RuntimeMaxSec=900
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/bin/python3 -IB /opt/et-orbit/current/orbitctl.py update-panel --apply
+"""
+
+
+def panel_units(install=False):
+    for name,text in ((PANEL_SOCKET,PANEL_SOCKET_TEXT),(PANEL_SERVICE,PANEL_SERVICE_TEXT)):
+        path=ctl.UNITS/name
+        if os.path.lexists(path):
+            info=path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode & 0o022
+                    and info.st_size<4096 and path.read_text()==text,"unexpected_panel_update_unit")
+        elif install:
+            # A template is not a loadable unit instance. Query a harmless,
+            # never-started concrete instance to detect preexisting templates.
+            probe_name=name.replace("@.service","@orbit-preflight.service")
+            require(ctl.system("show",probe_name,"-p","LoadState","--value",check=False).stdout.strip()=="not-found",
+                    "unexpected_panel_update_unit")
+            ctl.write(path,text,0o644)
+
+
+def ensure_panel(plan,current):
+    if not plan.hub or not plan.quick: return
+    if version(current_version(current))<version("0.11.6"):
+        if os.path.lexists(ctl.UNITS/PANEL_SOCKET):
+            panel_units()
+            ctl.system("disable","--now",PANEL_SOCKET)
+        return
+    panel_units(install=True)
+    ctl.system("daemon-reload")
+    ctl.system("enable","--now",PANEL_SOCKET)
+
+
+def panel_command(data):
+    request=exact_json(data,512)
+    require(isinstance(request,dict) and set(request)=={"action","channel"} and
+            request["action"] in ("check","apply","enable","disable") and
+            request["channel"] in ("stable","preview"),"panel_update_invalid_request")
+    return {"check":"update-check","apply":"update-now","enable":"update-enable","disable":"update-disable"}[request["action"]],request["channel"]
+
+
+def receive_panel(connection):
+    connection.settimeout(5)
+    raw=bytearray()
+    while True:
+        part=connection.recv(min(513-len(raw),512))
+        if not part: break
+        raw.extend(part)
+        require(len(raw)<=512,"panel_update_invalid_request")
+    return panel_command(bytes(raw))
+
+
+def verify_peer(connection):
+    import socket,struct,pwd
+    credentials=connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i"))
+    _,uid,_=struct.unpack("3i",credentials)
+    require(uid==pwd.getpwnam("et-orbit").pw_uid,"panel_update_peer_rejected")
+
+
+def panel_worker():
+    import socket,sys
+    from contextlib import closing
+    os.umask(0o077)
+    with closing(socket.fromfd(0,socket.AF_UNIX,socket.SOCK_STREAM)) as connection:
+        def answer(ok,error=None):
+            reply={"accepted":ok}
+            if error: reply["error"]=error
+            connection.sendall(json.dumps(reply,separators=(",",":")).encode()+bytes([10]))
+        try:
+            verify_peer(connection)
+            action,channel=receive_panel(connection)
+        except (Problem,OSError,ValueError,TypeError):
+            try: answer(False,"invalid_request")
+            except OSError: pass
+            return
+        try:
+            lock=ctl.Lock()
+        except (Problem,OSError):
+            try: answer(False,"busy")
+            except OSError: pass
+            return
+        with closing(lock):
+            try:
+                ctl.host()
+                before=ctl.old()
+                plan=ctl.load(ctl.ETC/"site.json")
+                current=ctl.verify_site(plan)
+                require(plan.hub and plan.quick and version(current_version(current))>=version("0.11.6"),"panel_update_not_ready")
+                publish_status(current_version(current),policy(),
+                    "checking" if action=="update-check" else "updating" if action=="update-now" else "configuring")
+            except (Problem,OSError,ValueError,TypeError):
+                try: answer(False,"not_ready")
+                except OSError: pass
+                return
+            answer(True)
+            try: connection.shutdown(socket.SHUT_WR)
+            except OSError: pass
+            sys.stdout.flush()
+            os.dup2(2,1)
+            try:
+                execute(plan,current,action,preview=channel=="preview",channel_override=channel)
+            except Exception:
+                try: publish_status(current_version(ctl.verify_site(plan)),policy(),"failed")
+                except Exception: pass
+                raise
+            finally:
+                require(ctl.old()==before,"original_service_state_changed")
 
 
 def version(value):
@@ -188,7 +332,7 @@ def verify_manifest(data, wanted, channel, public_key=PUBLIC_KEY):
             and m["archive"]==archive_name(wanted) and type(m["bytes"]) is int and 0<m["bytes"]<=MAX_ARCHIVE
             and isinstance(m["sha256"],str) and re.fullmatch("[0-9a-f]{64}",m["sha256"])
             and type(m["db_schema"]) is int and m["db_schema"]==SCHEMA
-            and type(m["deployment_format"]) is int and m["deployment_format"]==1,
+            and type(m["deployment_format"]) is int and m["deployment_format"]==DEPLOYMENT_FORMAT,
             "update_incompatible_manifest")
     return m
 
@@ -279,7 +423,7 @@ def configure(plan, current, enable, preview=False):
     print("[Orbit] PASS auto_update_"+("enabled" if enable else "disabled"))
 
 
-def execute(plan, current, mode, preview=False):
+def execute(plan, current, mode, preview=False, channel_override=None):
     require(plan.hub and plan.quick,"update_requires_quick_hub")
     installed=current_version(current)
     require(version(installed)>=version("0.11.5"),"update_requires_initial_upgrade")
@@ -290,9 +434,13 @@ def execute(plan, current, mode, preview=False):
     if mode in ("update-enable","update-disable"):
         return configure(plan,current,mode=="update-enable",preview)
     if mode=="update-tick" and not config["enabled"]: return
-    if preview: config=config|{"channel":"preview"}
+    if channel_override is not None:
+        require(channel_override in ("stable","preview"),"update_invalid_channel")
+        config=config|{"channel":channel_override}
+    elif preview: config=config|{"channel":"preview"}
     candidate=None
     try:
+        publish_status(installed,policy(),"checking" if mode=="update-check" else "updating")
         chosen=choose_release(download(API,2*1024*1024),installed,config["channel"])
         if chosen is None:
             publish_status(installed,policy(),"up_to_date")
@@ -301,7 +449,7 @@ def execute(plan, current, mode, preview=False):
         candidate,release_channel=chosen
         prefix=BASE+"v"+candidate+"/"
         manifest=verify_manifest(download(prefix+MANIFEST_NAME,8192),candidate,release_channel)
-        publish_status(installed,policy(),"available",candidate)
+        publish_status(installed,policy(),"available" if mode=="update-check" else "updating",candidate)
         if mode=="update-check":
             print("[Orbit] PASS update_available",candidate)
             return
@@ -323,4 +471,5 @@ def execute(plan, current, mode, preview=False):
         actual=current_version(ctl.verify_site(plan))
         publish_status(actual,policy(),"failed",candidate)
         raise
-
+
+

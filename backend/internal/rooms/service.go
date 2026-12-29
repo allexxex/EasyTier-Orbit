@@ -60,6 +60,8 @@ type Service struct {
 	wake               chan struct{}
 	authMu             sync.Mutex
 	sessions           map[string]adminSession
+	hubUpdateCall      func(hubUpdateRequest) error
+	hubUpdateAvailable func() bool
 	limits             map[string]window
 	mesh               relayMesh
 	tickets            map[string]relayTicket // Guarded by mu, never stored on disk.
@@ -152,6 +154,8 @@ func New(o Options, signer Signer, web Monitor) (*Service, error) {
 	}
 	s := &Service{opt: o, legacyPasswordHash: string(pwd), db: db, st: st, signer: signer, web: web, wake: make(chan struct{}, 1), sessions: map[string]adminSession{}, limits: map[string]window{}, status: map[string]string{}, active: map[string]bool{}}
 	if o.Quick {
+		s.hubUpdateCall = localHubUpdate
+		s.hubUpdateAvailable = localHubUpdateAvailable
 		s.mesh, s.tickets = mesh, make(map[string]relayTicket)
 	}
 	if err = s.initDefaults(); err != nil {

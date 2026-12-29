@@ -74,7 +74,7 @@ export type RelayObservation = {
   maintenance: boolean
 }
 export type Settings = {
-  hub_update?: { version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number }
+  hub_update?: { panel_available?: boolean; version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number }
   quick_setup?: boolean
   device_url?: string
   registration_password_required: boolean
@@ -181,6 +181,9 @@ export const errors: Record<string, string> = {
   unauthorized: '管理员密码不正确',
   admin_password_change_required: '首次登录必须修改初始密码。',
   admin_not_assigned: '设备尚未被设为管理员。',
+  invalid_hub_update_request: '无效的更新操作。',
+  hub_update_busy: '主控正在执行更新或维护操作，请稍后重试。',
+  hub_update_unavailable: '服务器更新控制服务尚未准备就绪。',
   invalid_admin_password: '新密码应为 12 到 72 个 UTF-8 字节，不能全为空格或与当前密码相同。',
   wrong_current_password: '当前管理员密码不正确，请重新输入。',
   forbidden: '无权执行此操作，请检查设备权限和房间状态',
