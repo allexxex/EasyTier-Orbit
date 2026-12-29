@@ -51,7 +51,7 @@ export type AdminRoom = {
 }
 export type Audit = { id: number; at: string; actor: string; action: string; target: string }
 export type Settings = {
-  hub_update?: { version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number }
+  hub_update?: { panel_available?: boolean; version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number }
   relay_maintenance?: string[]
   relay_maintenance_revision?: string
   relay_status?: RelayObservation[]
@@ -83,6 +83,9 @@ export const errors: Record<string, string> = {
   admin_device_required: '请先连接设备接入地址并完成报到，或使用服务器所有者入口。',
   admin_password_not_saved: '没有可用的已保存密码，请手动登录。',
   admin_password_change_required: '首次登录必须修改初始密码。',
+  invalid_hub_update_request: '无效的更新操作。',
+  hub_update_busy: '主控正在执行更新或维护操作，请稍后重试。',
+  hub_update_unavailable: '服务器更新控制服务尚未准备就绪。',
   invalid_admin_password: '新密码应为 12–72 字节，且不能与旧密码相同。',
   wrong_current_password: '当前密码不正确。',
   admin_not_assigned: '该设备尚未获得管理员权限。',

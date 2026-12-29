@@ -65,7 +65,7 @@ class SignedUpdates(unittest.TestCase):
     def manifest(self,data=b"fake archive"):
         return {"product":u.PRODUCT,"version":"0.11.6","channel":"preview",
                 "archive":u.archive_name("0.11.6"),"bytes":len(data),"sha256":sha256(data).hexdigest(),
-                "db_schema":3,"deployment_format":1}
+                "db_schema":3,"deployment_format":2}
 
     def test_signature_and_compatibility(self):
         m=self.manifest()
@@ -76,7 +76,7 @@ class SignedUpdates(unittest.TestCase):
         with self.assertRaises(Problem):u.verify_manifest(good,"0.11.6","preview","a"*64)
         obj=json.loads(good); obj["payload"]=obj["payload"].replace("fake","other").replace("0.11.6","0.11.7")
         with self.assertRaises(Problem):u.verify_manifest(json.dumps(obj).encode(),"0.11.7","preview",self.key)
-        for bad in (m|{"db_schema":4},m|{"archive":"../pwn"},m|{"bytes":False},m|{"deployment_format":2},m|{"sha256":"0"*63}):
+        for bad in (m|{"db_schema":4},m|{"archive":"../pwn"},m|{"bytes":False},m|{"deployment_format":1},m|{"sha256":"0"*63}):
             with self.assertRaises(Problem):u.verify_manifest(self.signed(bad),"0.11.6","preview",self.key)
 
     def test_catalog_and_channel(self):
@@ -122,7 +122,8 @@ class SignedUpdates(unittest.TestCase):
         # Simulate the transaction boundary without touching systemd/files.
         current=Path("old")
         selected=Path("new")
-        plan=object()
+        from types import SimpleNamespace
+        plan=SimpleNamespace(hub=False,quick=False)
         with patch.object(ctl,"verify_site",return_value=current),patch.object(ctl,"database_schema",return_value=3), \
              patch.object(ctl,"probe"),patch.object(ctl,"stop"),patch.object(ctl,"backup"),patch.object(ctl,"swap") as swap, \
              patch.object(ctl,"start",side_effect=[Problem("unhealthy"),None]):
@@ -130,6 +131,40 @@ class SignedUpdates(unittest.TestCase):
                 ctl.change(plan,"upgrade",selected)
             self.assertEqual(swap.call_args_list[0].args,(ctl.LINK,selected))
             self.assertEqual(swap.call_args_list[1].args,(ctl.LINK,current))
+
+    def test_panel_protocol_exact_enums_and_rejects_extra_fields(self):
+        for op,expected in (("check","update-check"),("apply","update-now"),("enable","update-enable"),("disable","update-disable")):
+            self.assertEqual(u.panel_command(json.dumps({"action":op,"channel":"preview"}).encode()),(expected,"preview"))
+        for data in (b'{"action":"shell","channel":"stable"}',
+                     b'{"action":"apply","channel":"stable","command":"other"}',
+                     b'{"action":"apply","channel":"https://elsewhere"}',
+                     b'{"action":"apply","channel":"stable","url":"x"}',
+                     b'{"action":"apply","action":"check","channel":"stable"}',
+                     b'{"action":"apply","channel":"stable"}{}',
+                     b'x'*513):
+            with self.assertRaises(Problem):u.panel_command(data)
+
+    def test_panel_socket_read_requires_one_bounded_request(self):
+        import socket
+        a,b=socket.socketpair()
+        with a,b:
+            a.sendall(b'{"action":"check","channel":"stable"}')
+            a.shutdown(socket.SHUT_WR)
+            self.assertEqual(u.receive_panel(b),("update-check","stable"))
+        a,b=socket.socketpair()
+        with a,b:
+            a.sendall(b"x"*513);a.shutdown(socket.SHUT_WR)
+            with self.assertRaises(Problem):u.receive_panel(b)
+
+    def test_no_generic_root_command_and_fixed_socket(self):
+        self.assertIn("ListenStream=/run/et-orbit-update-panel.sock",u.PANEL_SOCKET_TEXT)
+        self.assertIn("SocketUser=root",u.PANEL_SOCKET_TEXT)
+        self.assertIn("SocketGroup=et-orbit",u.PANEL_SOCKET_TEXT)
+        self.assertIn("SocketMode=0660",u.PANEL_SOCKET_TEXT)
+        self.assertIn("MaxConnections=1",u.PANEL_SOCKET_TEXT)
+        self.assertIn("ExecStart=/usr/bin/python3 -IB /opt/et-orbit/current/orbitctl.py update-panel --apply",u.PANEL_SERVICE_TEXT)
+        self.assertNotIn("PartOf=et-orbit.target",u.PANEL_SERVICE_TEXT)
+        self.assertNotIn("sh -c",u.PANEL_SERVICE_TEXT)
 
     def test_unsigned_or_network_failure_never_stages_or_stops(self):
         with tempfile.TemporaryDirectory() as temp:

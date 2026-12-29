@@ -1,4 +1,4 @@
-# EasyTier Orbit 0.11.5
+# EasyTier Orbit 0.11.6
 
 > 公开测试候选版。内置官方 EasyTier 2.7.2 开发构建（提交 `2a1d058`，2026-12-28）及签名 Wintun，无 Npcap/WinDivert。首次使用无需下载内核；稳定版自动更新可单独启用，仅断开所有服务器后切换。
 

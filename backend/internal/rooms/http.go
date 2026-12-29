@@ -249,6 +249,7 @@ func (s *Service) AdminAPI() http.Handler {
 	mux := s.apiMux("admin")
 	if s.opt.Quick {
 		mux.HandleFunc("POST /api/admin/password", s.adminCredential(s.changeAdminPassword))
+		mux.HandleFunc("POST /api/admin/hub-update", s.admin(s.requestHubUpdate))
 		mux.HandleFunc("POST /api/admin/relay-profile", s.admin(s.exportRelay))
 		mux.HandleFunc("POST /api/admin/relay-code", s.admin(s.issueRelayCode))
 		s.certificateAPI(mux)

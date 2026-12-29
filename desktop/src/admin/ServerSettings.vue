@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { KeyRound, Network, Plus, RadioTower, Trash2, X } from '@lucide/vue'
+import HubUpdatePanel from './HubUpdatePanel.vue'
 import { errors, type Settings, type Relay, type RelayObservation, type Mutation } from './types'
 
 type DefaultsPatch = Partial<Pick<Settings, 'subnet_pool' | 'peers' | 'relay_transport'>>
@@ -8,6 +9,7 @@ const props = defineProps<{
   settings: Settings
   relay: Relay
   busy: boolean
+  owner: boolean
   mutate: Mutation
   failure?: string
 }>()
@@ -310,7 +312,8 @@ async function confirm() {
           修改报到密码
         </button>
       </section>
-      <section class="section-box">
+      <HubUpdatePanel v-if="settings.hub_update" :status="settings.hub_update" :owner="owner" :busy="busy" :mutate="mutate" />
+        <section class="section-box">
         <h3><RadioTower />服务信息</h3>
         <dl>
           <div>

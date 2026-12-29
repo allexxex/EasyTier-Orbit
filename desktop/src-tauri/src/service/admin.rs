@@ -28,7 +28,8 @@ fn allowed(method: &str, path: &str) -> bool {
         )
         | (
             "POST",
-            ["login" | "logout" | "rooms" | "password" | "device-password" | "remembered" | "forget"],
+            ["login" | "logout" | "rooms" | "password" | "device-password" | "remembered" | "forget"
+            | "hub-update"],
         )
         | ("PATCH", ["settings"]) => true,
         ("GET" | "PATCH" | "DELETE", ["rooms", room]) => uuid(room),

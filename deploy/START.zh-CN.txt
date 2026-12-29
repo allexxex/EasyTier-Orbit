@@ -1,4 +1,4 @@
-EasyTier Orbit 0.11.5    从这里开始
+EasyTier Orbit 0.11.6    从这里开始
 
 1. 管理机    上传 install-orbit.sh 到 /root/。双击 Copy-Hub-Command.cmd，
    将已校验命令粘贴到对应的 Xshell root 会话。选择两个 TCP 端口并输入 INSTALL。

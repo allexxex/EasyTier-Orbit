@@ -490,6 +490,9 @@ def install(plan, items, cert, key):
     for name in unit_names(plan):
         (UNITS/name).symlink_to(LINK/"units"/name)
     activate(plan,first=True)
+    if plan.hub and plan.quick:
+        import hub_update
+        hub_update.ensure_panel(plan,release)
     print("[Orbit] PASS install")
     if plan.hub:
         print("[Orbit] first login file /etc/et-orbit/first-login.json (root only)")
@@ -579,6 +582,9 @@ def change(plan, command, selected=None):
             swap(LINK,selected)
         start(plan)
         if selected:
+            if plan.hub and plan.quick:
+                import hub_update
+                hub_update.ensure_panel(plan,selected)
             swap(OPT/"previous",current)
     except BaseException:
         stop(plan)
@@ -589,6 +595,9 @@ def change(plan, command, selected=None):
             raise Problem("upgrade_schema_changed_recovery_required")
         swap(LINK,current)
         start(plan)
+        if plan.hub and plan.quick:
+            import hub_update
+            hub_update.ensure_panel(plan,current)
         print("[Orbit] PASS original_release_restored")
         raise
     print("[Orbit] PASS",command)
@@ -617,7 +626,7 @@ def rotate(plan, cert, key):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version="EasyTier Orbit "+VERSION)
-    parser.add_argument("action",choices=["plan","check","install","status","relay-status","backup","upgrade","rollback","recover","renew","update-status","update-check","update-enable","update-disable","update-now","update-tick"])
+    parser.add_argument("action",choices=["plan","check","install","status","relay-status","backup","upgrade","rollback","recover","renew","update-status","update-check","update-enable","update-disable","update-now","update-tick","update-panel"])
     parser.add_argument("--config",type=Path,help="hub or protected relay JSON profile")
     parser.add_argument("--upstream",type=Path,default=Path("/opt/easytier"),help="original EasyTier 2.6.4 binary directory")
     parser.add_argument("--cert",type=Path,help="TLS fullchain PEM")
@@ -640,6 +649,10 @@ def main():
             print("Admin",plan.conf.get("admin_listen","SSH to 127.0.0.1:"+str(plan.ports["admin"])))
         print("Units"," ".join(unit_names(plan)))
         print("[Orbit] PASS plan")
+        return
+    if action=="update-panel":
+        import hub_update
+        hub_update.panel_worker()
         return
     host()
     os.umask(0o077)
