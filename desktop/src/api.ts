@@ -2,6 +2,9 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 export const demo = import.meta.env.MODE === 'showcase' && !isTauri()
 export type Member = {
+  connection?: 'direct' | 'relay' | 'unknown'
+  relay_index?: number
+  link_latency_ms?: number
   hostname: string
   role: string
   online: boolean
@@ -131,6 +134,8 @@ const messages: Record<string, string> = {
   core_integrity: '内核或运行库校验失败，请检查内核文件。',
   core_check: '暂时无法检查内核，请重试。',
   core_busy: '已有导入任务正在进行。',
+  core_download_network: '无法从 GitHub 下载内核。请重试，或选择已解压的本地文件夹。',
+  core_download_invalid: '下载来源或文件校验失败，已停止导入。可使用官方原版文件夹重试。',
   core_source: '请选择本地解压后直接包含这三个文件的文件夹，不能使用链接或网络目录。',
   core_write: '无法访问内核目录。请将 Orbit 解压到本地可写的新目录后重试。',
   core_exists: '已有 core 目录，未覆盖任何文件。请重新检查内核。',

@@ -246,6 +246,7 @@ func (st state) removeRoom(id string) {
 	r.Enabled = false
 	r.PasswordHash = ""
 	r.SelfJoin = false
+	r.CodeOnly = false
 	r.Rules = nil
 	st.Rooms[id] = r
 	for k, m := range st.Members {

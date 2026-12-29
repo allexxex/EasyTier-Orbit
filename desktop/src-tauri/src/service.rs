@@ -29,6 +29,20 @@ pub struct Service {
 
 const MAX_SERVERS: usize = 12;
 
+pub fn invitation(raw: &str, code: &str) -> Result<String> {
+    let base = http::origin(raw)?;
+    let url = reqwest::Url::parse(&base).map_err(|_| "invalid_server")?;
+    if url.scheme() != "https"
+        || base.len() > 1024
+        || url.host_str().is_none_or(|host| host.ends_with('.'))
+        || code.len() != 6
+        || !code.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err("invalid_request".into());
+    }
+    Ok(format!("{base}/invite#{}", code.to_ascii_uppercase()))
+}
+
 #[derive(Default)]
 struct Devices {
     slots: HashMap<String, Arc<Slot>>,
@@ -132,6 +146,11 @@ fn registration(host: &str, required: bool, payload: &Value) -> Result<Value> {
 }
 
 impl Service {
+    pub async fn check_device(&self, raw: &str) -> Result<()> {
+        let base = http::origin(raw)?;
+        self.health(&base, "device").await.map(|_| ())
+    }
+
     pub async fn exit_desktop(&self) {
         // Only close processes owned by the interactive user. Explicit
         // disconnect is the separate operation that retires service jobs.
@@ -400,7 +419,6 @@ impl Service {
             let password = input["password"].as_str().ok_or("invalid_request")?;
             if code.len() != 6
                 || !code.bytes().all(|c| c.is_ascii_alphanumeric())
-                || password.is_empty()
                 || password.len() > 72
             {
                 return Err("forbidden".into());
@@ -438,6 +456,29 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invitations_are_https_and_contain_only_an_origin_and_room_code() {
+        assert_eq!(
+            invitation("https://PLAY.example:443/", "abC123").unwrap(),
+            "https://play.example/invite#ABC123"
+        );
+        for base in [
+            "http://127.0.0.1:8190",
+            "https://user@play.example",
+            "https://play.example.:8443",
+            "https://play.example/../",
+            "https://play.example?x",
+            "https://play.example#y",
+        ] {
+            assert!(invitation(base, "ABC123").is_err());
+        }
+        for code in [
+            "", "AB-123", "12345", "ABC123?x", "ABC123#x", "ABC12\n", "中文",
+        ] {
+            assert!(invitation("https://play.example", code).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn status_and_unrelated_disconnect_do_not_wait_for_another_server() {

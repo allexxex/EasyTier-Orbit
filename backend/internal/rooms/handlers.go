@@ -150,12 +150,17 @@ func (s *Service) join(w http.ResponseWriter, req *http.Request) error {
 	if len(hash) == 0 {
 		hash = s.pwd
 	}
-	if bcrypt.CompareHashAndPassword(hash, []byte(in.Password)) != nil || !found.SelfJoin {
+	// Do the same password work on missing, private and code-only rooms.
+	// The fallback hash is only a timing pad and must never authorize a join.
+	match := bcrypt.CompareHashAndPassword(hash, []byte(in.Password)) == nil
+	codeOnly := found.CodeOnly && found.PasswordHash == "" && in.Password == ""
+	protected := !found.CodeOnly && found.PasswordHash != "" && match
+	if !found.SelfJoin || (!codeOnly && !protected) {
 		return forbidden
 	}
 	err = s.update(func(st state) ([]event, error) {
 		r, err := st.findRoom(found.ID)
-		if err != nil || r.PasswordHash != found.PasswordHash || r.Kind == "admin" || !r.SelfJoin {
+		if err != nil || r.Code != in.Code || r.CodeOnly != found.CodeOnly || r.PasswordHash != found.PasswordHash || r.Kind == "admin" || !r.SelfJoin {
 			return nil, forbidden
 		}
 		if err = st.assign(r, d.ID, "member", "code"); err != nil {
@@ -207,6 +212,7 @@ type edit struct {
 	Cover    *string           `json:"cover"`
 	Kind     *string           `json:"type"`
 	Password *string           `json:"password"`
+	CodeOnly *bool             `json:"code_only"`
 	Max      *int              `json:"max_members"`
 	Enabled  *bool             `json:"enabled"`
 	Expires  json.RawMessage   `json:"expires_at"`
@@ -237,6 +243,9 @@ func (s *Service) editRoom(w http.ResponseWriter, req *http.Request) error {
 	}
 	id := req.PathValue("rid")
 	create := id == ""
+	if in.CodeOnly != nil && *in.CodeOnly && in.Password != nil {
+		return bad("invalid_join_mode")
+	}
 	var hash string
 	if in.Password != nil && *in.Password != "" {
 		if len(*in.Password) < 6 || len(*in.Password) > 72 || strings.TrimSpace(*in.Password) == "" {
@@ -295,12 +304,19 @@ func (s *Service) editRoom(w http.ResponseWriter, req *http.Request) error {
 		if in.Enabled != nil {
 			r.Enabled = *in.Enabled
 		}
-		if in.Password != nil {
+		// Preserve the legacy contract: an empty password disables self-join.
+		// Only an explicit admin choice can open a room to code-only access.
+		if in.CodeOnly != nil && *in.CodeOnly {
+			r.CodeOnly, r.SelfJoin, r.PasswordHash = true, true, ""
+		} else if in.Password != nil {
+			r.CodeOnly = false
 			r.PasswordHash = hash
 			r.SelfJoin = hash != ""
-			if !create {
-				action = "room.password"
-			}
+		} else if in.CodeOnly != nil && r.CodeOnly {
+			r.CodeOnly, r.SelfJoin = false, false
+		}
+		if !create && (in.Password != nil || in.CodeOnly != nil) {
+			action = "room.password"
 		}
 		if r.Kind == "admin" {
 			if r.SelfJoin {

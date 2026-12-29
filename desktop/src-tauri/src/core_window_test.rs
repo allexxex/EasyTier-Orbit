@@ -1,7 +1,8 @@
-//! Offline harness for the production Vue bundle and native verifier. The
-//! handler below substitutes only the folder selection. No device, network,
-//! credential store, updater, tray or startup commands are registered.
+//! Offline harness for the production Vue bundle and native verifier.
+//! The folder picker and tray menu are simulated. No device, network,
+//! credential store, updater, real tray or startup commands are registered.
 use crate::{runtime, shell};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{env, path::PathBuf, time::Duration};
 use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -24,6 +25,22 @@ async fn import_core(window: WebviewWindow) -> Result<Option<String>, String> {
 #[tauri::command]
 fn service_mode() -> serde_json::Value {
     serde_json::json!({"installed": false, "running": false, "enabled": false, "origins": []})
+}
+
+// Exercise the real Tauri event bridge without putting an icon in the host tray.
+static REVISION: AtomicU32 = AtomicU32::new(0);
+
+#[tauri::command]
+fn tray_profiles(generation: u32, rows: Vec<crate::tray::Row>) {
+    if rows.len() == 2 {
+        REVISION.store(generation, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+fn pick_from_tray(app: AppHandle) -> bool {
+    let revision = REVISION.load(Ordering::SeqCst);
+    revision != 0 && crate::tray::target(&app, &format!("pick:{revision}:1"))
 }
 
 #[tauri::command]
@@ -54,6 +71,8 @@ fn native_import() {
             core_status,
             import_core,
             service_mode,
+            tray_profiles,
+            pick_from_tray,
             finish
         ])
         .setup(move |app| {
@@ -81,5 +100,5 @@ fn native_import() {
         runtime::import(&env::var("ORBIT_TEST_CORE").unwrap()).unwrap_err(),
         "core_exists"
     );
-    println!("[Orbit] PASS WebView2 portable first run, pinned import, status and non-overwrite");
+    println!("[Orbit] PASS WebView2 portable first run, pinned import, non-overwrite and tray event delivery");
 }

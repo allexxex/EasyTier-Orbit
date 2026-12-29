@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"etrooms/internal/issuer"
 	"golang.org/x/crypto/bcrypt"
@@ -44,6 +45,7 @@ func (m *RelayTransport) UnmarshalJSON(raw []byte) error {
 type roomDefaults struct {
 	Pool             string
 	Peers            []string
+	Maintenance      []string       `json:",omitempty"`
 	RelayTransport   RelayTransport `json:",omitempty"`
 	RegistrationHash string         `json:",omitempty"`
 }
@@ -86,9 +88,8 @@ func peerAddress(u *url.URL) string {
 
 func (s *Service) newRoomPeers(st state) ([]string, error) {
 	peers := s.defaultPeers(st)
-	if s.relayTransport(st) == "dual" {
-		return slices.Clone(peers), nil
-	}
+	dual := s.relayTransport(st) == "dual"
+	held := st.Settings[defaultsKey].Maintenance
 	hasTCP := make(map[string]bool)
 	var selected []string
 	for _, raw := range peers {
@@ -97,13 +98,19 @@ func (s *Service) newRoomPeers(st state) ([]string, error) {
 			return nil, bad("invalid_peers")
 		}
 		addr := peerAddress(u)
+		if slices.Contains(held, addr) {
+			continue
+		}
 		hasTCP[addr] = hasTCP[addr] || u.Scheme == "tcp"
-		if u.Scheme == "tcp" {
+		if dual || u.Scheme == "tcp" {
 			selected = append(selected, raw)
 		}
 	}
+	if len(hasTCP) == 0 {
+		return nil, bad("relay_maintenance_exhausted")
+	}
 	for _, ok := range hasTCP {
-		if !ok {
+		if !dual && !ok {
 			return nil, bad("relay_requires_tcp")
 		}
 	}
@@ -284,14 +291,21 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 		var patch struct {
 			Pool                 json.RawMessage `json:"subnet_pool"`
 			Peers                json.RawMessage `json:"peers"`
+			Maintenance          json.RawMessage `json:"relay_maintenance"`
+			MaintenanceRevision  json.RawMessage `json:"relay_maintenance_revision"`
 			RelayTransport       json.RawMessage `json:"relay_transport"`
 			RegistrationPassword json.RawMessage `json:"registration_password"`
 		}
 		if err := parse(w, req, &patch, true); err != nil {
 			return err
 		}
-		if patch.Pool == nil && patch.Peers == nil && patch.RelayTransport == nil && patch.RegistrationPassword == nil {
+		if patch.Pool == nil && patch.Peers == nil && patch.RelayTransport == nil && patch.RegistrationPassword == nil && patch.Maintenance == nil {
 			return bad("invalid_json")
+		}
+		var expected string
+		if patch.MaintenanceRevision != nil && (patch.Maintenance == nil ||
+			json.Unmarshal(patch.MaintenanceRevision, &expected) != nil || expected == "") {
+			return bad("invalid_relay_maintenance")
 		}
 		// Hash outside the service lock. Omitted means unchanged, only ""
 		// disables the gate. In particular a JSON null cannot clear it.
@@ -313,6 +327,11 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 			}
 		}
 		if err := s.update(func(st state) ([]event, error) {
+			// Compare under the write lock, before applying any part of the patch.
+			// Older clients don't attach a revision.
+			if expected != "" && expected != s.maintenanceRevision(st) {
+				return nil, &problem{http.StatusConflict, "relay_maintenance_conflict"}
+			}
 			d := st.Settings[defaultsKey]
 			if patch.RelayTransport != nil {
 				if err := json.Unmarshal(patch.RelayTransport, &d.RelayTransport); err != nil {
@@ -338,11 +357,27 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 				if err != nil {
 					return nil, err
 				}
-				if !slices.Equal(peers, s.visiblePeers(st)) {
+				if visible := s.visiblePeers(st); !slices.Equal(peers, visible) {
+					// Removing, adding or reordering a relay must not strip
+					// private options from a retained transport endpoint.
+					current := s.defaultPeers(st)
+					for i, peer := range peers {
+						if j := slices.Index(visible, peer); j >= 0 {
+							peers[i] = current[j]
+						}
+					}
 					d.Peers = peers
 				}
 			}
 			st.Settings[defaultsKey] = d
+			if patch.Peers != nil || patch.Maintenance != nil {
+				var err error
+				d.Maintenance, err = relays(s.defaultPeers(st)).maintenance(patch.Maintenance, d.Maintenance)
+				if err != nil {
+					return nil, err
+				}
+				st.Settings[defaultsKey] = d
+			}
 			// Check the final pair inside the same transaction, even if the patch
 			// supplied just one of the two fields.
 			if _, err := s.newRoomPeers(st); err != nil {
@@ -353,10 +388,17 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 			return err
 		}
 	}
-	st := s.snapshot()
+	s.mu.RLock()
+	st := s.st
+	set := relays(s.defaultPeers(st))
+	status := s.relayStatus(set, time.Now())
+	s.mu.RUnlock()
+	maintenance, _ := set.maintenance(nil, st.Settings[defaultsKey].Maintenance)
 	return write(w, 200, object{
 		"peers": s.visiblePeers(st), "subnet_pool": st.subnetPool(), "relay_transport": s.relayTransport(st),
-		"lab": s.opt.Lab, "config_server": endpoint(s.opt.ConfigServer),
+		"relay_maintenance": maintenance, "relay_status": status,
+		"relay_maintenance_revision": s.maintenanceRevision(st),
+		"lab":                        s.opt.Lab, "config_server": endpoint(s.opt.ConfigServer),
 		"registration_password_required": st.registrationHash() != "",
 		"ttl_seconds":                    int64(s.opt.TTL.Seconds()),
 	})

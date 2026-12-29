@@ -9,6 +9,7 @@ const emit = defineEmits<{ close: [] }>()
 const modal = ref<HTMLDialogElement>()
 const error = ref('')
 const original = props.room
+const keepPassword = original?.self_join && !original.code_only
 function localTime(value: string | null | undefined) {
   if (!value) return ''
   const d = new Date(value)
@@ -21,6 +22,7 @@ const form = reactive({
   max_members: original?.max_members || 8,
   expires: localTime(original?.expires_at),
   join: original?.self_join || false,
+  codeOnly: !!original?.code_only,
   password: '',
   services: (original?.services || []).map((s) => ({ ...s })) as Port[],
 })
@@ -32,6 +34,7 @@ const hints: Record<Kind, string> = {
 onMounted(() => modal.value?.showModal())
 function toggleJoin() {
   form.join = !form.join
+  form.codeOnly = false
   form.password = ''
 }
 function close() {
@@ -40,7 +43,7 @@ function close() {
   emit('close')
 }
 function fields(r: AdminRoom) {
-  return JSON.stringify([r.name, r.type, r.cover, r.max_members, r.expires_at, r.self_join, r.services])
+  return JSON.stringify([r.name, r.type, r.cover, r.max_members, r.expires_at, r.self_join, r.code_only, r.services])
 }
 async function save() {
   if (props.busy) return
@@ -50,7 +53,8 @@ async function save() {
     return
   }
   const admin = form.type === 'admin'
-  const password = admin
+  const codeOnly = !admin && form.join && form.codeOnly
+  const password = admin || codeOnly
     ? undefined
     : form.join
       ? form.password || undefined
@@ -60,6 +64,10 @@ async function save() {
   const length = new TextEncoder().encode(password || '').length
   if (!form.name.trim()) {
     error.value = '请填写房间名称。'
+    return
+  }
+  if (!admin && form.join && !codeOnly && !keepPassword && !password) {
+    error.value = '请设置房间密码，或选择仅凭房间号加入。'
     return
   }
   if (password && (!password.trim() || length < 6 || length > 72)) {
@@ -82,6 +90,7 @@ async function save() {
     cover: form.cover,
     max_members: form.max_members,
     services,
+    code_only: codeOnly && !original?.code_only ? true : undefined,
     password,
     expires_at: !changed ? undefined : form.expires ? new Date(form.expires).toISOString() : null,
   })
@@ -154,11 +163,11 @@ async function save() {
           <p>{{ hints[form.type] }}</p>
           <template v-if="form.type !== 'admin'">
             <div class="line divider">
-              <span>允许通过房间号和密码加入</span>
+              <span>允许通过房间号加入</span>
               <button
                 type="button"
                 role="switch"
-                aria-label="密码加入"
+                aria-label="允许通过房间号加入"
                 data-testid="room-join-toggle"
                 class="switch"
                 :aria-checked="form.join"
@@ -167,16 +176,23 @@ async function save() {
                 <i />
               </button>
             </div>
-            <input
-              v-if="form.join"
-              v-model="form.password"
-              aria-label="房间密码"
-              data-testid="room-password"
-              :required="!original?.self_join"
-              autocomplete="new-password"
-              type="password"
-              :placeholder="original?.self_join ? '留空保留原密码' : '房间密码，6 至 72 字节'"
-            />
+            <template v-if="form.join">
+              <select v-model="form.codeOnly" aria-label="加入方式" data-testid="room-join-mode" @change="form.password = ''">
+                <option :value="false">房间号和密码</option>
+                <option :value="true">仅凭房间号</option>
+              </select>
+              <p v-if="form.codeOnly">知道房间号的已报到设备可直接加入。请只将房间号分享给可信的人。</p>
+              <input
+                v-else
+                v-model="form.password"
+                aria-label="房间密码"
+                data-testid="room-password"
+                :required="!keepPassword"
+                autocomplete="new-password"
+                type="password"
+                :placeholder="keepPassword ? '留空保留原密码' : '房间密码，6 至 72 字节'"
+              />
+            </template>
             <p v-else>仅管理员可分配设备，已加入的成员不受影响。</p>
           </template>
           <details :open="!!form.expires || form.services.length > 0">

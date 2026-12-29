@@ -14,6 +14,8 @@ export function server(input: Profile = { name: '', device: '', admin: '' }) {
     ...input,
     address: input.device,
     active: false,
+    resumePending: false,
+    invitation: '',
     stale: false,
     data: null as Snapshot | null,
     syncing: false,
@@ -30,7 +32,7 @@ export const title = (s: Profile) =>
   s.name || (s.device || s.admin ? new URL(s.device || s.admin).host : '新服务器')
 export const connected = (s: Server) => s.active && !s.stale && !!s.data && s.data.status !== 'blocked'
 export const status = (s: Server) =>
-  s.stale
+  s.resumePending ? '等待恢复' : s.stale
     ? '正在重连'
     : s.data?.status === 'blocked'
       ? '受限'
@@ -48,6 +50,8 @@ export const status = (s: Server) =>
 export function reset(s: Server) {
   s.ticket++
   s.active = s.syncing = s.stale = s.replaceInvalid = s.wantPass = false
+  s.resumePending = false
+  s.invitation = ''
   s.pending = s.error = ''
   s.fault = null
   s.data = null
@@ -119,7 +123,9 @@ export function profiles(notify: (text: string) => void) {
         JSON.stringify({
           selected: current.value.device || current.value.admin,
           remember: remember.value,
-          servers: servers.map(({ name, device, admin, active }) => ({ name, device, admin, active })),
+          servers: servers.map(({ name, device, admin, active, resumePending }) => ({
+            name, device, admin, active: active || resumePending,
+          })),
         }),
       )
       for (const old of ['orbit.device', 'orbit.active', 'orbit.reconnect']) localStorage.removeItem(old)

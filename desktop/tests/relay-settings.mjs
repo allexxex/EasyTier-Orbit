@@ -132,6 +132,40 @@ await submit('confirm')
 assert.equal(calls.length, 2)
 app.unmount()
 
+// Both clients open the same snapshot. A conflicting save must not silently
+// put another administrator's relay back into service.
+props.settings = api('GET').data
+const guarded = renderer.createApp({ render: () => vue.h(component, props) })
+guarded.mount(root)
+const hold = () => find((el) => el.props['data-testid'] === 'relay-maintenance')
+const revision = props.settings.relay_maintenance_revision
+assert.ok(revision)
+hold().props.onClick()
+await vue.nextTick()
+const held = [props.settings.relay_status[1].address]
+assert.equal(api('PATCH', { relay_maintenance: held, relay_maintenance_revision: revision }).status, 200)
+await submit('confirm')
+assert.equal(calls.at(-1)[2].relay_maintenance_revision, revision)
+assert.ok(all(dialog()).some((el) => el.text === errors.relay_maintenance_conflict))
+assert.deepEqual(api('GET').data.relay_maintenance, held)
+props.settings = api('GET').data
+await vue.nextTick()
+assert.ok(id('confirm').props.disabled)
+dialog().close()
+assert.equal(api('PATCH', { relay_maintenance: [] }).status, 200)
+props.settings = { ...api('GET').data, relay_maintenance_revision: undefined }
+await vue.nextTick()
+hold().props.onClick()
+await vue.nextTick()
+await submit('confirm')
+assert.deepEqual(calls.at(-1)[2], { relay_maintenance: [initial.relay_status[0].address] })
+props.settings = { ...initial, relay_status: undefined, relay_maintenance: undefined }
+await vue.nextTick()
+assert.equal(hold(), undefined)
+guarded.unmount()
+assert.equal(api('PATCH', { relay_maintenance: [] }).status, 200)
+console.log('PASS stale relay edits, refresh, and old maintenance API compatibility')
+
 assert.equal(api('PATCH', { relay_transport: 'invalid' }).data.error, 'invalid_relay_transport')
 assert.ok(errors.invalid_relay_transport)
 const mismatch = ['tcp://a.test:11010', 'udp://a.test:11011']

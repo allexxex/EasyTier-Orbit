@@ -11,6 +11,7 @@ import {
   UserMinus,
   UserPlus,
   Users,
+  Link2,
 } from '@lucide/vue'
 import type { AdminRoom, AdminDevice, Member, Mutation, Role } from './types'
 import {
@@ -27,8 +28,25 @@ import {
 } from './RoomModel'
 import RoomEditor from './RoomEditor.vue'
 import RoomRules from './RoomRules.vue'
+import { copyInvitation } from '../invites'
+import { origin } from '../api'
 
-const props = defineProps<{ rooms: AdminRoom[]; devices: AdminDevice[]; busy: boolean; mutate: Mutation }>()
+const props = defineProps<{ rooms: AdminRoom[]; devices: AdminDevice[]; busy: boolean; mutate: Mutation; deviceOrigin: string; adminOrigin: string }>()
+const emit = defineEmits<{notify:[text:string]}>()
+const inviteDevice = ref('')
+const copying = ref(false)
+async function share(r:AdminRoom) {
+  if (copying.value || !r.room_code || !r.self_join || !available(r) || r.type === 'admin') return
+  copying.value=true
+  try {
+    const base = origin(props.deviceOrigin || inviteDevice.value)
+    if (!base.startsWith('https://') || base === props.adminOrigin.replace(/\.(?=:\d+$|$)/, '')) throw Error('invalid_server')
+    await copyInvitation(base, r.room_code)
+    emit('notify','已复制邀请链接，未包含密码')
+  } catch(e) {
+    emit('notify',String(e).includes('server') ? '请填写独立的 HTTPS 设备接入地址' : '无法复制，请检查剪贴板权限')
+  } finally { copying.value=false }
+}
 const search = ref('')
 const filtered = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -60,6 +78,7 @@ watch(choice, (d) => {
   if (!d || (d.admin && role.value === 'observer')) role.value = 'member'
 })
 function open(id: string) {
+  inviteDevice.value = ''
   selected.value = id
   showingRules.value = false
   device.value = ''
@@ -168,9 +187,7 @@ watch(
               >
             </span>
           </button>
-          <span v-if="r.self_join && r.room_code" class="number" title="选中后按 Ctrl+C 复制">{{
-            r.room_code
-          }}</span>
+          <span v-if="r.self_join && r.room_code" class="number" title="选中后按 Ctrl+C 复制">{{r.room_code}}<small v-if="r.code_only">免密</small></span>
           <small v-else>仅分配</small>
           <span class="subnet">{{ r.subnet }}</span>
           <button class="metric" @click="open(r.id)" :aria-label="r.name + ' 的成员'">
@@ -240,6 +257,13 @@ watch(
             : '配置同步失败，服务端正在重试。'
         }}
       </p>
+      <div class="invite-row" v-if="room.self_join && room.room_code && available(room) && room.type !== 'admin'">
+        <span v-if="deviceOrigin" :title="deviceOrigin">{{room.code_only ? '仅凭房间号加入' : '需房间密码'}} · {{deviceOrigin}}</span>
+        <div v-else class="input"><input v-model="inviteDevice" placeholder="输入 HTTPS 设备接入地址" aria-label="邀请使用的设备接入地址" autocomplete="off" /></div>
+        <button class="outline" data-testid="share-room" :disabled="copying || !(deviceOrigin || inviteDevice.trim())" @click="share(room)">
+          <Link2/>复制邀请链接
+        </button>
+      </div>
       <div class="segments">
         <button :aria-pressed="!showingRules" @click="showingRules = false">
           房间成员 {{ room.members.length }}
@@ -369,6 +393,10 @@ watch(
 </template>
 
 <style scoped>
+.invite-row {display:flex;align-items:center;gap:12px;margin:0 0 16px;font-size:13px;color:var(--muted)}
+.invite-row > span,.invite-row .input {flex:1; min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.invite-row .outline {flex:none;height:35px;font-size:13px}
+.number small {display:block;color:var(--green);font-size:11px}
 .admin-rooms {
   container-type: inline-size;
   padding-bottom: 20px;

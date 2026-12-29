@@ -17,7 +17,12 @@ const uuid = (n: number) => String(n).padStart(4, '0') + '0000-0000-4000-8000-00
 const settings: Settings = {
   registration_password_required: false,
   relay_transport: 'dual',
-  peers: ['tcp://east.example.test:11010', 'tcp://west.example.test:11010', 'udp://west.example.test:11010'],
+  relay_maintenance: [],
+  peers: [
+    'tcp://east.example.test:11010',
+    'tcp://west.example.test:11010',
+    'udp://west.example.test:11010',
+  ],
   subnet_pool: '10.84.0.0/16',
   lab: false,
   config_server: 'udp://rooms.example.test:22020',
@@ -119,6 +124,28 @@ const rooms: Room[] = [
   },
 ]
 let serial = rooms.length
+const relayAddresses = (peers: string[]) => [...new Set(peers.map((v) => new URL(v).host.toLowerCase()))]
+const roomRelays = new Map(rooms.map((r) => [r.id, relayAddresses(settings.peers)]))
+function settingsView(): Settings {
+  const relay_status = relayAddresses(settings.peers).map((address) => {
+    const refs = rooms.filter((r) => roomRelays.get(r.id)?.includes(address)).length
+    const observed = refs > 0 && address === 'east.example.test:11010'
+    return {
+      address,
+      state: observed ? ('observed' as const) : ('unknown' as const),
+      latency_ms: observed ? 18.4 : null,
+      connections: observed ? 3 : 0,
+      rooms: refs,
+      maintenance: !!settings.relay_maintenance?.includes(address),
+    }
+  })
+  const relay_maintenance_revision = JSON.stringify([
+    settings.peers,
+    settings.relay_transport,
+    settings.relay_maintenance,
+  ])
+  return { ...settings, relay_status, relay_maintenance_revision }
+}
 rooms.forEach((r, i) => {
   r.created_at = ago((4 - i) * 240)
   record('room.create', r.id, 'admin', r.created_at)
@@ -186,14 +213,24 @@ function checkPolicy(r: Room) {
     if (seen.has(key)) fail('invalid_policy')
     seen.add(key)
   }
-  if (!Array.isArray(r.services) || !Array.isArray(r.rules) || r.services.length > 64 || r.rules.length > 256)
+  if (
+    !Array.isArray(r.services) ||
+    !Array.isArray(r.rules) ||
+    r.services.length > 64 ||
+    r.rules.length > 256
+  )
     fail('invalid_policy')
   for (const p of r.services) checkPort(p)
   for (const rule of r.rules) {
     if (!rule || !['allow', 'deny'].includes(rule.action)) fail('invalid_policy')
     const src = member(r, rule.source_id),
       dst = member(r, rule.target_id)
-    if (!src || !dst || src === dst || (rule.action === 'allow' && [src.role, dst.role].includes('observer')))
+    if (
+      !src ||
+      !dst ||
+      src === dst ||
+      (rule.action === 'allow' && [src.role, dst.role].includes('observer'))
+    )
       fail('invalid_rule_members')
     checkPort(rule, rule.source_id + '/' + rule.target_id + '/')
   }
@@ -253,11 +290,18 @@ function relay(raw: string) {
   }
 }
 function updateSettings(p: Partial<Settings> & { registration_password?: string }) {
+  if (p.relay_maintenance_revision !== undefined) {
+    const revision = p.relay_maintenance_revision
+    if (p.relay_maintenance === undefined || typeof revision !== 'string' || !revision)
+      fail('invalid_relay_maintenance')
+    if (revision !== settingsView().relay_maintenance_revision) fail('relay_maintenance_conflict')
+  }
   const password = p.registration_password
   if (
     p.peers === undefined &&
     p.subnet_pool === undefined &&
     p.relay_transport === undefined &&
+    p.relay_maintenance === undefined &&
     password === undefined
   )
     fail('invalid_json')
@@ -277,6 +321,17 @@ function updateSettings(p: Partial<Settings> & { registration_password?: string 
   if (addresses.size !== peers.length) fail('invalid_peers')
   if (relay_transport === 'tcp' && peers.some((url) => !addresses.has(url.replace(/^udp:/, 'tcp:'))))
     fail('relay_requires_tcp')
+  const endpoints = relayAddresses(peers)
+  const requested = p.relay_maintenance
+  if (
+    requested !== undefined &&
+    (!Array.isArray(requested) ||
+      new Set(requested).size !== requested.length ||
+      requested.some((a) => !endpoints.includes(a)))
+  )
+    fail('invalid_relay_maintenance')
+  const held = endpoints.filter((a) => (requested ?? settings.relay_maintenance)?.includes(a))
+  if (held.length === endpoints.length) fail('relay_maintenance_exhausted')
   if (password !== undefined) {
     if (typeof password !== 'string') fail('invalid_json')
     if (password !== '' && !validRegistrationPassword(password))
@@ -284,7 +339,8 @@ function updateSettings(p: Partial<Settings> & { registration_password?: string 
     settings.registration_password_required = password !== ''
   }
   record('settings.update', 'global')
-  return Object.assign(settings, { subnet_pool, peers, relay_transport })
+  Object.assign(settings, { subnet_pool, peers, relay_transport, relay_maintenance: held })
+  return settingsView()
 }
 function updateDevice(d: Device, p: Partial<Device>) {
   const { admin = d.admin, blocked = d.blocked, note = d.note } = p
@@ -328,14 +384,20 @@ function edit(p: Edit, old?: Room) {
       fail('invalid_expiration')
     r.expires_at = p.expires_at
   }
-  if (p.password !== undefined) {
+  if (p.code_only && p.password !== undefined) fail('请选择一种加入方式')
+  if (p.code_only) {
+    r.code_only = r.self_join = true
+  } else if (p.password !== undefined) {
     const n = new TextEncoder().encode(p.password).length
     if (typeof p.password !== 'string' || (p.password !== '' && (!p.password.trim() || n < 6 || n > 72)))
       fail('password_length_6_to_72_bytes')
+    r.code_only = false
     r.self_join = !!p.password
+  } else if (p.code_only === false && r.code_only) {
+    r.code_only = r.self_join = false
   }
   if (r.type === 'admin') {
-    if (r.self_join) fail('管理房不支持密码加入')
+    if (r.self_join) fail('管理房不支持自助加入')
     delete r.room_code
   }
   if (p.rules !== undefined) r.rules = p.rules
@@ -344,9 +406,20 @@ function edit(p: Edit, old?: Room) {
   if (old) rooms[rooms.indexOf(old)] = r
   else {
     rooms.push(r)
+    roomRelays.set(
+      r.id,
+      relayAddresses(settings.peers).filter((a) => !settings.relay_maintenance?.includes(a))
+    )
     serial++
   }
-  record(!old ? 'room.create' : p.password !== undefined ? 'room.password' : 'room.update', r.id)
+  record(
+    !old
+      ? 'room.create'
+      : p.password !== undefined || p.code_only !== undefined
+        ? 'room.password'
+        : 'room.update',
+    r.id
+  )
   return r
 }
 function changeMember(room: Room, d: Device, method: string, role: Role = 'member') {
@@ -376,7 +449,7 @@ function route(path: string, method: string, p: Edit & Partial<Device & Settings
     if (path === 'devices') return devices
     if (path === 'rooms') return rooms
     if (path === 'audit') return logs
-    if (path === 'settings') return settings
+    if (path === 'settings') return settingsView()
     if (path === 'relay-networks')
       return { pool_enabled: false, available: 0, networks: rooms.map((r) => r.network_name).sort() }
   }

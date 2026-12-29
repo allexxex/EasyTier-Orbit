@@ -41,7 +41,11 @@ try {
         JSON.stringify({
           remember: true,
           selected: device,
-          servers: [{ name: 'test', device, admin: '', active: true }],
+          servers: [
+            { name: 'primary', device, admin: '', active: true },
+            { name: 'secondary', device: 'https://second.example.test', admin: '', active: true },
+            { name: 'idle', device: 'https://idle.example.test', admin: '', active: false },
+          ],
         }),
       )
     }
@@ -49,17 +53,31 @@ try {
     window.isTauri = true
     window.coreState = location.hash === '#invalid' ? 'invalid' : 'missing'
     window.picks = [null, 'core_source', 'core_integrity', 'core_write', 'ready']
+    window.downloads = ['core_download_network', 'core_download_invalid', 'ready']
     window.calls = []
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       invoke: async (cmd, args) => {
         if (cmd === 'plugin:event|listen') return 1
-        if (cmd === 'service_mode')
+        if (cmd === 'tray_profiles') return
+        if (cmd === 'service_mode') {
+          if (args?.enabled != null) window.calls.push([cmd, args.enabled])
           return { installed, enabled: false, running: false, origins: [] }
+        }
         if (cmd === 'autostart') return false
         if (cmd === 'orbit_update')
           return { configured: false, ready: false, version: null, bytes: 0 }
         if (cmd === 'core_status') return window.coreState
+        if (cmd === 'download_core') {
+          window.calls.push([cmd, Object.keys(args ?? {})])
+          await new Promise((resolve) => {
+            window.finishDownload = resolve
+          })
+          const result = window.downloads.shift()
+          if (result !== 'ready') throw Error(result)
+          window.coreState = result
+          return result
+        }
         if (cmd === 'import_core' || cmd === 'core_release') {
           window.calls.push([cmd, Object.keys(args ?? {})])
           if (cmd === 'core_release') return
@@ -130,10 +148,43 @@ try {
     /exe|dll|[a-z]:\\|coreState/i,
   )
   console.log('[Orbit] PASS import_cancel_reject_retry_then_explicit_registration')
+  await load()
+  await id('address').fill(address)
+  await click('core-setup')
+  await id('core-download').waitFor()
+  assert.deepEqual(page.viewportSize(), { width: 810, height: 568 })
+  assert.deepEqual(await calls(), [])
+  assert.equal(await id('core-page').locator('input,textarea').count(), 0)
+  for (const text of ['无法从 GitHub 下载', '下载来源或文件校验失败', null]) {
+    await click('core-download')
+    await id('core-download').filter({ hasText: '正在下载' }).waitFor()
+    for (const name of ['core-download', 'core-pick', 'core-release', 'core-refresh']) {
+      assert.ok(await id(name).isDisabled())
+    }
+    await layout()
+    await page.evaluate(() => window.finishDownload())
+    if (text) {
+      await page.getByRole('alert').filter({ hasText: text }).waitFor()
+      assert.ok(await id('core-download').isEnabled())
+      assert.ok(await id('core-pick').isEnabled())
+      await layout()
+    }
+  }
+  await id('core-state').filter({ hasText: '已就绪' }).waitFor()
+  assert.equal(await page.getByRole('alert').count(), 0)
+  assert.equal(await id('core-download').count(), 0)
+  await layout()
+  await click('core-done')
+  assert.equal(await id('address').inputValue(), address)
+  assert.ok(await id('connect').isEnabled())
+  // Every request must be argument-free. The bridge cannot supply its own URL.
+  assert.deepEqual(await calls(), Array(3).fill(['download_core', []]))
+  console.log('[Orbit] PASS core_download_explicit_no_url_network_and_integrity_retry')
   await load('#invalid')
   await click('core-setup')
   await page.getByText(/不会覆盖/).waitFor()
   assert.equal(await id('core-pick').count(), 0)
+  assert.equal(await id('core-download').count(), 0)
   await page.evaluate(() => {
     window.coreState = 'ready'
   })
@@ -147,6 +198,7 @@ try {
   await click('core-settings')
   await page.getByText(/修复安装/).waitFor()
   assert.equal(await id('core-pick').count(), 0)
+  assert.equal(await id('core-download').count(), 0)
   await click('core-done')
   await id('settings-page').waitFor()
   assert.deepEqual(await calls(), [])
@@ -154,14 +206,41 @@ try {
   await load('#existing')
   await id('address').waitFor()
   assert.equal(await id('address').inputValue(), 'https://existing.example.test')
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('orbit.servers.v1')))
+  const expected = await stored()
+  assert.deepEqual(expected.servers.map((s) => s.active), [true, true, false])
+  const list = page.locator('dialog[open]')
+  for (const index of [1, 2, 0, 1]) {
+    await click('switch-server')
+    await list.getByTestId('pick-server').nth(index).click()
+    expected.selected = expected.servers[index].device
+    assert.equal(await id('address').inputValue(), expected.selected)
+    assert.deepEqual(await stored(), expected)
+  }
+  await click('switch-server')
+  await list.getByTestId('edit-server').nth(1).click()
+  await id('server-name').fill('renamed')
+  await click('server-save')
+  expected.servers[1].name = 'renamed'
+  assert.deepEqual(await stored(), expected)
+  // Exercise the same refresh path used on foregrounding and periodic sync.
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   assert.deepEqual(await calls(), [])
-  assert.equal(
-    await page.evaluate(
-      () => JSON.parse(localStorage.getItem('orbit.servers.v1')).servers[0].active,
-    ),
-    true,
-  )
-  console.log('[Orbit] PASS missing_core_preserves_reconnect_profile_without_contacting_server')
+  assert.deepEqual(await stored(), expected)
+  console.log('[Orbit] PASS missing_core_preserves_reconnect_flags_on_switch_and_rename')
+  await click('switch-server')
+  await list.getByTestId('edit-server').first().click()
+  await click('server-stop')
+  assert.deepEqual((await stored()).servers.map((s) => s.active), [false, true, false])
+  await click('core-setup')
+  await page.evaluate(() => { window.coreState = 'ready' })
+  await click('core-refresh')
+  await id('core-resume').filter({ hasText: '1 台服务器' }).waitFor()
+  assert.deepEqual(await calls(), [])
+  await click('core-resume')
+  assert.deepEqual(await calls(), [['device', 'resume']])
+  assert.deepEqual((await stored()).servers.map((s) => s.active), [false, true, false])
+  console.log('[Orbit] PASS explicit_resume_skips_cancelled_and_idle_profiles')
   await load()
   await click('first-add')
   await id('admin-address').fill('https://admin.example.test')

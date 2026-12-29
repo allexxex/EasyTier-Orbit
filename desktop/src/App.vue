@@ -38,6 +38,7 @@ import {
   Activity,
   ArrowUpCircle,
   Cpu,
+  Link2,
 } from '@lucide/vue'
 import logo from './orbit.svg'
 import {
@@ -63,17 +64,19 @@ import ServerList from './ServerList.vue'
 import HealthPanel from './HealthPanel.vue'
 import CorePanel from './CorePanel.vue'
 import { useCore } from './core'
+import { invitation } from './invites'
+import { useTray } from './tray'
 import UpdatePanel from './UpdatePanel.vue'
 import { health, fault, statuses as healthLabels, version } from './health'
 import { useUpdates } from './updates'
 import Console from './admin/Console.vue'
 import { profiles, server, title, connected, reset, type Server, type Profile } from './servers'
-type Dialog = 'profile' | 'remove' | 'servers' | 'join' | 'settings' | 'members' | 'admin' | 'help' | 'health' | 'updates' | 'core' | ''
+type Dialog = 'profile' | 'remove' | 'servers' | 'join' | 'settings' | 'members' | 'admin' | 'help' | 'health' | 'updates' | 'core' | 'invite' | ''
 const exampleInfo =
   import.meta.env.MODE === 'showcase'
     ? {
-        join: '演示可用 ORBIT1 至 ORBIT4，密码为 orbit-demo。',
-        help: '用 https://protected.example.test 体验密码报到，演示密码为 orbit-demo。房间号可选 ORBIT1 至 ORBIT4，房间密码同上。',
+        join: 'ORBIT1 至 ORBIT3 使用密码 orbit-demo，ORBIT4 仅需房间号。',
+        help: '用 https://protected.example.test 体验密码报到，演示密码为 orbit-demo。ORBIT1 至 ORBIT3 房间密码同上，ORBIT4 仅需房间号。',
       }
     : null
 
@@ -91,6 +94,7 @@ function notify(text: string) {
   }, 2800)
 }
 const { servers, current: active, online, remember, validate, save } = profiles(notify)
+const waiting = computed(() => servers.filter(s => s.resumePending && !s.pending))
 const address = computed({
   get: () => active.value.address,
   set: (value) => (active.value.address = value),
@@ -107,6 +111,8 @@ const password = ref(''),
   access = ref(''),
   dialog = ref<Dialog>('')
 const problem = ref('')
+const inviteInput = ref('')
+const invite = computed(() => invitation(inviteInput.value))
 const error = computed({
   get: () => (dialog.value ? problem.value : active.value.error),
   set: (value) => {
@@ -229,12 +235,14 @@ async function example() {
   await Promise.all([apply('register'), servers.includes(second) && run(second, 'register')])
 }
 function edit() {
+  active.value.invitation = ''
   active.value.replaceInvalid = active.value.wantPass = false
   active.value.fault = null
   error.value = ''
   clearSecrets()
 }
 function close() {
+  inviteInput.value = ''
   if (dialog.value === 'core' && !core.needed) {
     for (const s of new Set([...servers, active.value])) {
       if (s.fault === 'core' && [message('core_missing'), message('core_integrity')].includes(s.error)) {
@@ -266,6 +274,10 @@ async function open(name: Dialog, id = '', item?: Server) {
   }
   selected.value = id
   dialog.value = name
+  if (name === 'join') {
+    code.value = active.value.invitation
+    active.value.invitation = ''
+  }
   await nextTick()
   if (dialog.value !== name) return
   modal.value?.showModal()
@@ -299,6 +311,39 @@ function pick(s: Server) {
   save()
   if (s.active) void sync(s)
 }
+async function previewInvite(e: ClipboardEvent) {
+  const text = e.clipboardData?.getData('text/plain') || ''
+  if (!invitation(text)) return
+  e.preventDefault()
+  await open('invite')
+  if (dialog.value === 'invite') inviteInput.value = text.trim()
+}
+async function acceptInvite() {
+  const link = invite.value
+  if (!link || saving.value || busy.value) return
+  const existing = servers.find(s => s.device === link.device)
+  if (existing?.pending) { problem.value = '服务器正在处理请求，请稍后重试。'; return }
+  if (!existing) {
+    try { validate({name:'',device:link.device,admin:''}) }
+    catch (e) { problem.value = message(e); return }
+  }
+  const s = existing ?? server()
+  s.address = link.device
+  pick(s)
+  if (admin.value) lockAdmin()
+  if (s.data?.status === 'blocked') { notify('设备已受限，请联系管理员'); return }
+  s.invitation = link.code
+  if (canJoin.value) await open('join')
+  else if (s.active) notify('请等待连接恢复后再加入房间')
+  else notify('请核对地址并连接，报到后将填入房间号')
+}
+useTray(servers, active, (s) => {
+  if (!saving.value && !switching.value && !busy.value) pick(s)
+}, async (s) => {
+  if (saving.value || switching.value || s.pending || !s.active) return
+  await run(s,'disconnect')
+  if (s.active) notify(s.error || '断开失败，请打开服务器设置重试')
+})
 function toggleAdmin() {
   if (admin.value) lockAdmin()
   else if (active.value.admin) {
@@ -328,7 +373,15 @@ async function saveProfile() {
 }
 async function stopProfile() {
   const s = editing.value
-  if (!s?.active || s.pending || saving.value) return
+  if (!s || s.pending || saving.value) return
+  if (s.resumePending) {
+    reset(s)
+    save()
+    close()
+    notify('已取消此服务器的自动恢复')
+    return
+  }
+  if (!s.active) return
   saving.value = true
   try {
     await run(s, 'disconnect')
@@ -432,6 +485,7 @@ async function run(s: Server, action: Action, form: Form = {}, id = '', backgrou
     s.device = s.address = dest
     if (!servers.includes(s)) servers.push(s)
     s.active = true
+    s.resumePending = false
     s.wantPass = s.replaceInvalid = false
     accept(s, next)
     if (changed) save()
@@ -489,6 +543,8 @@ async function apply(action: Action, form: Form = {}, id = '') {
   access.value = password.value = ''
   showPass.value = false
   await run(s, action, form, id)
+  if (action === 'register' && active.value === s && !dialog.value && s.invitation && canJoin.value)
+    await open('join')
 }
 async function sync(s: Server = active.value) {
   await run(s, s.data ? 'refresh' : 'resume', {}, '', true)
@@ -547,7 +603,17 @@ async function toggleStart() {
 
 function toggleRemember() {
   remember.value = !remember.value
+  if (!remember.value) for (const s of waiting.value) s.resumePending = false
   save()
+}
+function resumeSaved() {
+  if (!remember.value || core.needed || core.task || switching.value || saving.value) return
+  close()
+  for (const s of waiting.value) {
+    s.active = true
+    s.resumePending = false
+    void run(s, 'resume')
+  }
 }
 function privateOnHide() {
   if (document.hidden && !demo) hide()
@@ -573,7 +639,10 @@ onMounted(async () => {
     // while the new folder is still missing its runtime.
     for (const s of servers) {
       if (!s.active) continue
-      if (core.needed && !mode.value?.enabled) s.active = false
+      if (core.needed && !mode.value?.enabled) {
+        s.resumePending = true
+        s.active = false
+      }
       else void run(s, 'resume')
     }
   } else if (location.hash === '#rooms' || location.hash === '#admin') {
@@ -613,6 +682,8 @@ onUnmounted(() => {
         </button>
       </nav>
       <div class="controls">
+        <button class="icon-btn" data-testid="invite-open" title="使用邀请链接" aria-label="使用邀请链接"
+          :disabled="!!busy" @click="open('invite')"><Link2 /></button>
         <button
           v-if="!servers.length"
           class="host"
@@ -691,10 +762,11 @@ onUnmounted(() => {
               <span class="input"
                 ><Globe2 /><input
                   data-testid="address"
+                  @paste="previewInvite"
                   v-model="address"
                   @input="edit"
                   :readonly="!!active.device"
-                  placeholder="输入 HTTPS 地址"
+                  placeholder="输入 HTTPS 地址或粘贴邀请链接"
                   :disabled="!!busy"
                   spellcheck="false"
                   autocomplete="off"
@@ -800,7 +872,7 @@ onUnmounted(() => {
             </section>
             <section v-else class="rooms" aria-label="房间列表">
               <div class="row labels">
-                <span>房间名称</span><span>虚拟 IP</span><span>在线成员</span><span>延迟</span
+                <span>房间名称</span><span>虚拟 IP</span><span>在线成员</span><span>链路 RTT</span
                 ><span>连接</span><span />
               </div>
               <article class="row entry" data-testid="room" v-for="room in rooms" :key="room.room_id">
@@ -833,7 +905,7 @@ onUnmounted(() => {
                 >
                   <Users />{{ stale ? '—' : room.online_members }}
                 </button>
-                <span class="metric latency" :title="isUp(room) ? '设备到中继的延迟' : '暂无延迟数据'"
+                <span class="metric latency" :title="isUp(room) ? '最佳活动链路的平均往返延迟，不代表游戏延迟' : '暂无延迟数据'"
                   ><Signal
                     v-if="isUp(room) && room.latency_ms !== null"
                     :class="{ slow: room.latency_ms >= 100 }"
@@ -895,6 +967,18 @@ onUnmounted(() => {
     >
       <section v-if="dialog" class="dialog-body">
         <button class="icon-btn close" aria-label="关闭" :disabled="saving" @click="close"><X /></button>
+        <form v-if="dialog === 'invite'" @submit.prevent="acceptInvite">
+          <h2>使用邀请链接</h2>
+          <label>邀请链接<span class="input"><Link2 /><input ref="focus" data-testid="invite-input"
+            v-model="inviteInput" @input="problem=''" autocomplete="off" spellcheck="false" maxlength="1050"
+            placeholder="https://…/invite#XXXXXX" /></span></label>
+          <p v-if="invite" class="hint" data-testid="invite-preview">设备接入地址<br/><strong>{{invite.device}}</strong>
+            <br/>{{ servers.some(s=>s.device===invite?.device && connected(s)) ? '已保存此服务器，请核对地址。' : '先连接并报到，再确认加入房间。' }}</p>
+          <p v-else-if="inviteInput" role="alert">邀请链接无效，请粘贴完整的 HTTPS 邀请链接。</p>
+          <p v-else class="hint">请核对发送人和服务器地址。链接不包含密码，确认后不会自动入房。</p>
+          <p v-if="problem" role="alert">{{problem}}</p>
+          <button class="primary wide" :disabled="!invite || !!busy" data-testid="invite-confirm">确认使用此服务器</button>
+        </form>
         <form
           v-if="dialog === 'join' && canJoin"
           @submit.prevent="apply('join', { room_code: code.toUpperCase(), password })"
@@ -905,6 +989,7 @@ onUnmounted(() => {
               ><input
                 ref="focus"
                 data-testid="code"
+                  @paste="previewInvite"
                 v-model="code"
                 minlength="6"
                 maxlength="6"
@@ -922,17 +1007,16 @@ onUnmounted(() => {
                 data-testid="password"
                 type="password"
                 v-model="password"
-                required
                 autocomplete="off"
                 @input="error = ''"
-                placeholder="输入房间密码" /></span
+                placeholder="按房主要求填写，免密房间留空" /></span
           ></label>
           <p class="hint" v-if="demo">{{ exampleInfo?.join }}</p>
           <p v-if="error" role="alert">{{ error }}</p>
           <button
             class="primary wide"
             data-testid="join-submit"
-            :disabled="!!busy || !password || code.length !== 6"
+            :disabled="!!busy || code.length !== 6"
           >
             {{ busy ? '加入中…' : '加入房间' }}
           </button>
@@ -959,7 +1043,7 @@ onUnmounted(() => {
               </dd>
             </div>
             <div>
-              <dt>中继延迟</dt>
+              <dt title="各活动连接中最低的平均往返延迟">最佳链路 RTT</dt>
               <dd>{{ delay(current) }}</dd>
             </div>
           </dl>
@@ -975,14 +1059,22 @@ onUnmounted(() => {
               <div>
                 <strong>{{ player.self ? '我' : player.hostname }}</strong>
                 <p>{{ player.virtual_ip || (player.online ? '在线' : '离线') }}</p>
+                <p v-if="!player.self && player.online && isUp(current)" data-testid="member-link">
+                  {{ player.connection === 'direct' ? 'P2P 直连' : player.connection === 'relay' ?
+                    ('经中继' + (player.relay_index ? ' #' + player.relay_index : '')) : '路径未知' }}
+                  <template v-if="player.link_latency_ms != null && (player.connection === 'direct' || player.connection === 'relay')">
+                    · {{player.connection === 'relay' ? '首跳' : '直连'}} RTT {{player.link_latency_ms < 1 ? '\u003c 1' : Math.round(player.link_latency_ms)}} ms
+                  </template>
+                </p>
               </div>
               <small>{{ roles[player.role] }}</small>
             </div>
           </div>
           <p v-else class="empty-roster">此房间仅显示在线人数。</p>
         </section>
-        <HealthPanel v-if="dialog==='health'" :diagnostics="diagnostics" :recovering="mode?.recovering" @refresh="refreshHealth" @back="open('settings')" />
-        <CorePanel v-if="dialog === 'core'" :core="core" :installed="!!mode?.installed" :from-settings="fromSettings" @back="fromSettings ? open('settings') : close()" />
+        <HealthPanel v-if="dialog==='health'" :diagnostics="diagnostics" :selected="active" :servers="servers" :recovering="mode?.recovering" @refresh="refreshHealth" @back="open('settings')" />
+        <CorePanel v-if="dialog === 'core'" :core="core" :installed="!!mode?.installed" :from-settings="fromSettings"
+          :waiting="remember ? waiting.length : 0" @resume="resumeSaved" @back="fromSettings ? open('settings') : close()" />
         <UpdatePanel v-if="dialog==='updates'" :updates="updates" @back="open('settings')" />
         <section v-if="dialog === 'settings' && modePrompt" data-testid="service-confirm">
           <h2>{{ mode?.enabled ? '停用服务模式' : '启用服务模式' }}</h2>
@@ -1126,6 +1218,7 @@ onUnmounted(() => {
                 ><Globe2 /><input
                   v-model="draft.device"
                   data-testid="server-address"
+                    @paste="!editing && previewInvite($event)"
                   :disabled="editing?.active"
                   spellcheck="false"
                   autocomplete="off"
@@ -1175,14 +1268,14 @@ onUnmounted(() => {
           </button>
           <div v-if="editing && dialog === 'profile'" class="profile-actions">
             <button
-              v-if="editing.active"
+                v-if="editing.active || editing.resumePending"
               type="button"
               class="text-btn"
               :disabled="saving"
               data-testid="server-stop"
               @click="stopProfile"
             >
-              <Power />断开此服务器
+                <Power />{{ editing.resumePending ? '取消自动恢复' : '断开此服务器' }}
             </button>
             <button
               class="text-btn danger-btn"

@@ -162,6 +162,7 @@ func (s *Service) apiMux(service string) *http.ServeMux {
 // DeviceAPI exposes only the routes used by a managed device.
 func (s *Service) DeviceAPI() http.Handler {
 	mux := s.apiMux("device")
+	mux.HandleFunc("GET /invite", respond(invite))
 	mux.HandleFunc("POST /api/register", respond(s.register))
 	mux.HandleFunc("GET /api/my-rooms", respond(s.myRooms))
 	mux.HandleFunc("PUT /api/my-rooms/{rid}", respond(s.toggle))

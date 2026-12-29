@@ -5,8 +5,9 @@ import { demo, message, saveDiagnostics } from './api'
 import { formatLatency, statuses, type health } from './health'
 import { title, type Server } from './servers'
 import LatencyHistory from './LatencyHistory.vue'
+import SelfCheck from './SelfCheck.vue'
 
-const props = defineProps<{ diagnostics: ReturnType<typeof health>; recovering?: number }>()
+const props = defineProps<{ diagnostics: ReturnType<typeof health>; recovering?: number; selected:Server; servers:Server[] }>()
 defineEmits<{ back: []; refresh: [] }>()
 const { observed, service } = props.diagnostics
 const mode = computed(() =>
@@ -75,7 +76,7 @@ async function save() {
           class="inspect"
           data-testid="health-toggle"
           :aria-expanded="expanded === server"
-          title="查看中继延迟与状态变化"
+          title="查看链路延迟与状态变化"
           @click="toggle(server, $event)"
         >
           <span class="line">
@@ -91,7 +92,7 @@ async function save() {
           </span>
           <small>
             <template v-if="latency_ms != null"
-              >最高中继延迟 {{ formatLatency(latency_ms) }}</template
+              >各房间最佳链路 RTT 的最高值 {{ formatLatency(latency_ms) }}</template
             >
             <template v-if="state !== 'connected'"
               >{{ latency_ms != null ? ' · ' : '' }}{{ statuses[state][1] }}</template
@@ -107,6 +108,7 @@ async function save() {
       </article>
     </div>
     <p v-else class="empty-status">添加服务器后可查看连接状态。</p>
+    <SelfCheck :selected="selected" :servers="servers" />
     <small
       >仅导出本次运行的版本、服务状态、延迟和最近的状态变化。不含服务器名称、地址、密码或房间信息。</small
     >

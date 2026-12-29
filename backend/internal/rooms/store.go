@@ -26,6 +26,7 @@ type Room struct {
 	Kind        string           `json:"type"`
 	Code        string           `json:"room_code,omitempty"`
 	SelfJoin    bool             `json:"self_join"`
+	CodeOnly    bool             `json:"code_only,omitempty"`
 	NetworkName string           `json:"network_name"`
 	Subnet      string           `json:"subnet"`
 	Max         int              `json:"max_members"`

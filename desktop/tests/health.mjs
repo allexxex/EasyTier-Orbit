@@ -201,7 +201,7 @@ try {
   assert.equal(await id('health-peak').textContent(), '140 ms')
   assert.ok(parseInt(await id('health-count').textContent(), 10) >= 2)
   assert.match(await id('health-trace').getAttribute('d'), /M.*M/)
-  assert.match(await id('health-events').textContent(), /连接正常.*接入服务不可达.*中继延迟偏高/)
+  assert.match(await id('health-events').textContent(), /连接正常.*接入服务不可达.*链路延迟偏高/)
   // Fill the mock chart with a changing signal and a second, visible gap.
   for (const ms of [
     31,

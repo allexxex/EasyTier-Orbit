@@ -9,6 +9,8 @@ desktop/release/
 desktop/results/
 desktop/screenshots/
 web/screenshots/
+web/tests/preview-result.json
+web/tests/lab-result.json
 test-results/
 .tools/
 __pycache__/

@@ -49,6 +49,7 @@ export type Room = {
   cover?: Cover
   room_code?: string
   self_join: boolean
+  code_only?: boolean
   network_name: string
   subnet: string
   max_members: number
@@ -63,9 +64,20 @@ export type Room = {
   deleting: boolean
 }
 export type Audit = { id: number; at: string; actor: string; action: string; target: string }
+export type RelayObservation = {
+  address: string
+  state: 'observed' | 'unknown'
+  latency_ms: number | null
+  connections: number
+  rooms: number
+  maintenance: boolean
+}
 export type Settings = {
   registration_password_required: boolean
   relay_transport?: 'dual' | 'tcp'
+  relay_maintenance?: string[]
+  relay_maintenance_revision?: string
+  relay_status?: RelayObservation[]
   peers: string[]
   subnet_pool: string
   lab: boolean
@@ -136,6 +148,9 @@ export const errors: Record<string, string> = {
   not_found: '目标已移除，请刷新重试',
   conflict: '当前状态不允许该操作，请检查房间和设备',
   invalid_peers: '请检查中继地址和端口。实验模式只接受回环地址。',
+  invalid_relay_maintenance: '节点列表已变化，请刷新后重新选择维护节点。',
+  relay_maintenance_conflict: '其他管理员已修改中继设置。请刷新后重新选择，当前操作未保存。',
+  relay_maintenance_exhausted: '至少保留一台可用于新房间的中继。',
   relay_requires_tcp: '请为每个 UDP 中继添加同主机、同端口的 TCP 地址，或关闭仅用 TCP 连接中继。',
   invalid_relay_transport: '中继连接方式无效，请重新载入设置后再选择。',
   invalid_subnet_pool: '请填写对齐的私有 IPv4 网段（/8 至 /24），避开保留网段 10.84.126.0/24',

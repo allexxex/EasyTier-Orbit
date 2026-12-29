@@ -21,6 +21,33 @@ struct Member {
     online: bool,
     #[serde(rename = "self")]
     is_self: bool,
+    #[serde(
+        default,
+        deserialize_with = "optional_metric",
+        skip_serializing_if = "Option::is_none"
+    )]
+    connection: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_metric",
+        skip_serializing_if = "Option::is_none"
+    )]
+    relay_index: Option<u16>,
+    #[serde(
+        default,
+        deserialize_with = "optional_metric",
+        skip_serializing_if = "Option::is_none"
+    )]
+    link_latency_ms: Option<f64>,
+}
+
+// A malformed optional observation must not tear down a valid connection.
+fn optional_metric<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -62,7 +89,7 @@ pub(super) fn snapshot(body: Value, id: &str, hostname: &str) -> Result<Value> {
             return Err("invalid_response".into());
         }
         room.peers = room.peers.filter(|n| *n >= 0);
-        room.latency_ms = room.latency_ms.filter(|ms| *ms >= 0.);
+        room.latency_ms = room.latency_ms.filter(|ms| (0.0..=60_000.0).contains(ms));
         if room.r#type != "game" || !room.room_enabled || !room.enabled || room.role == "observer" {
             room.members = None;
         } else if let Some(members) = &mut room.members {
@@ -74,6 +101,21 @@ pub(super) fn snapshot(body: Value, id: &str, hostname: &str) -> Result<Value> {
                 {
                     member.virtual_ip.clear();
                 }
+                if member.is_self
+                    || member.virtual_ip.is_empty()
+                    || !member.online
+                    || room.status != "running"
+                    || !matches!(member.connection.as_deref(), Some("direct" | "relay"))
+                {
+                    member.connection = None;
+                    member.link_latency_ms = None;
+                }
+                member.link_latency_ms = member
+                    .link_latency_ms
+                    .filter(|ms| (0.0..=60_000.0).contains(ms));
+                member.relay_index = member.relay_index.filter(|i| {
+                    member.connection.as_deref() == Some("relay") && (1..=16).contains(i)
+                });
             }
         }
     }
@@ -114,5 +156,45 @@ mod tests {
         raw["rooms"][0].as_object_mut().unwrap().remove("members");
         assert!(snapshot(raw.clone(), id, "local").is_ok());
         assert!(snapshot(raw, "other", "local").is_err());
+    }
+
+    #[test]
+    fn only_report_observed_routes_for_visible_remote_members() {
+        let id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let mut raw = json!({"device_id":id,"status":"approved","rooms":[{
+            "room_id":id,"device_id":id,"instance_id":id,"name":"Example","type":"game","enabled":true,
+            "room_enabled":true,"online_members":2,"virtual_ip":"10.0.0.1","status":"running","role":"member",
+            "joined_via":"code","cover":"forest","config_version":1,
+            "members":[{"hostname":"Player","role":"member","online":true,"self":false,
+                "virtual_ip":"10.0.0.2","connection":"relay","relay_index":2,"link_latency_ms":8.2,
+                "tunnel":"private","peer_id":"private"}]
+        }]});
+        let member =
+            |v: &Value| snapshot(v.clone(), id, "local").unwrap()["rooms"][0]["members"][0].clone();
+        let item = member(&raw);
+        assert_eq!(item["connection"], "relay");
+        assert_eq!(item["relay_index"], 2);
+        assert_eq!(item["link_latency_ms"], 8.2);
+        assert!(!item.to_string().contains("private"));
+        for (key, value) in [
+            ("self", json!(true)),
+            ("online", json!(false)),
+            ("role", json!("observer")),
+            ("virtual_ip", json!("")),
+            ("connection", json!("private")),
+            ("connection", json!({"value":42})),
+        ] {
+            let mut copy = raw.clone();
+            copy["rooms"][0]["members"][0][key] = value;
+            let item = member(&copy);
+            for field in ["connection", "relay_index", "link_latency_ms"] {
+                assert!(item.get(field).is_none());
+            }
+        }
+        raw["rooms"][0]["members"][0]["connection"] = json!("direct");
+        raw["rooms"][0]["members"][0]["link_latency_ms"] = json!(-1);
+        let item = member(&raw);
+        assert_eq!(item["connection"], "direct");
+        assert!(item.get("relay_index").is_none() && item.get("link_latency_ms").is_none());
     }
 }

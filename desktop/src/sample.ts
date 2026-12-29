@@ -4,6 +4,9 @@ import type { AdminDevice, AdminRoom, Audit, Member, Role, Settings } from './ad
 const now = () => new Date().toISOString()
 const ago = (n: number) => new Date(Date.now() - n * 60000).toISOString()
 const demoPass = 'orbit-demo'
+const relayAddresses = (peers: string[]) => [
+  ...new Set(peers.map((v) => new URL(v).host.toLowerCase())),
+]
 const simulated: UpdateStatus = { configured: true, version: null, ready: false, bytes: 0 }
 export async function update(action: UpdateAction) {
   await new Promise((resolve) => setTimeout(resolve, 100))
@@ -35,6 +38,7 @@ function fixture(base: string) {
   const settings: Settings = {
     peers: ['tcp://relay-a.example.test:11010', 'tcp://relay-b.example.test:11010'],
     relay_transport: 'dual',
+    relay_maintenance: [],
     subnet_pool: pool + '0.0/16',
     lab: false,
     config_server: 'tcp://config.example.test:22020',
@@ -42,8 +46,33 @@ function fixture(base: string) {
     registration_password_required: base.includes('protected.'),
   }
   let serial = 0
+  const roomRelays = new Map<string, string[]>()
+  function settingsView(): Settings {
+    const relay_status = relayAddresses(settings.peers).map((address) => {
+      const refs = rooms.filter((r) => roomRelays.get(r.id)?.includes(address)).length
+      const observed = refs > 0 && address === 'relay-a.example.test:11010'
+      return {
+        address,
+        state: observed ? ('observed' as const) : ('unknown' as const),
+        latency_ms: observed ? 18.4 : null,
+        connections: observed ? 3 : 0,
+        rooms: refs,
+        maintenance: !!settings.relay_maintenance?.includes(address),
+      }
+    })
+    const relay_maintenance_revision = JSON.stringify([
+      settings.peers,
+      settings.relay_transport,
+      settings.relay_maintenance,
+    ])
+    return { ...settings, relay_status, relay_maintenance_revision }
+  }
   function create(name: string): AdminRoom {
     const i = serial++
+    roomRelays.set(
+      's' + i,
+      relayAddresses(settings.peers).filter((a) => !settings.relay_maintenance?.includes(a)),
+    )
     return {
       id: 's' + i,
       name,
@@ -87,6 +116,8 @@ function fixture(base: string) {
   }
   const rooms = names.map(create)
   const passwords = new Map(rooms.map((r) => [r.id, demoPass]))
+  rooms[3].code_only = true
+  passwords.delete(rooms[3].id)
   const audit: Audit[] = rooms.map((r, i) => ({
     id: 4 - i,
     at: r.created_at,
@@ -112,7 +143,8 @@ function fixture(base: string) {
       r.issuer = r.enabled ? 'ready' : 'disabled'
       for (const m of r.members) {
         const d = devices.find((d) => d.id === m.device_id)!
-        m.status = !r.enabled || !m.enabled ? 'disabled' : d.online && !d.blocked ? 'running' : 'offline'
+        m.status =
+          !r.enabled || !m.enabled ? 'disabled' : d.online && !d.blocked ? 'running' : 'offline'
         m.latency_ms = m.status === 'running' ? [18, 32, 26, 24][Number(r.id.slice(1)) % 4] : null
       }
     }
@@ -148,6 +180,7 @@ function fixture(base: string) {
     devices,
     rooms,
     settings,
+    settingsView,
     passwords,
     audit,
     create,
@@ -164,7 +197,11 @@ function get(key: string) {
   if (!fixtures.has(key)) fixtures.set(key, fixture(key))
   return fixtures.get(key)!
 }
-export async function device(base: string, action: Action, payload: Form): Promise<Snapshot | null> {
+export async function device(
+  base: string,
+  action: Action,
+  payload: Form,
+): Promise<Snapshot | null> {
   await new Promise((resolve) => setTimeout(resolve, 95))
   if (base.includes('admin.')) throw Error('wrong_device_server')
   const f = get(base)
@@ -175,7 +212,8 @@ export async function device(base: string, action: Action, payload: Form): Promi
   if (action === 'register' && !f.registered) {
     if (f.registration) {
       if (!payload.registration_password) throw Error('registration_password_required')
-      if (payload.registration_password !== f.registration) throw Error('invalid_registration_password')
+      if (payload.registration_password !== f.registration)
+        throw Error('invalid_registration_password')
     }
     f.registered = true
   }
@@ -184,12 +222,23 @@ export async function device(base: string, action: Action, payload: Form): Promi
   if (!f.connected) throw Error('not_connected')
   if (action === 'join') {
     const r = f.rooms.find((r) => r.room_code === payload.room_code)
-    if (!r || !r.self_join || !r.enabled || f.passwords.get(r.id) !== payload.password)
+    if (
+      !r ||
+      !r.self_join ||
+      !r.enabled ||
+      r.type === 'admin' ||
+      f.devices[0].blocked ||
+      (r.code_only
+        ? !!payload.password
+        : !payload.password || f.passwords.get(r.id) !== payload.password)
+    )
       throw Error('forbidden')
     f.add(r, 'd0', 'member')
   }
   if (action === 'toggle') {
-    const m = f.rooms.find((r) => r.id === payload.room_id)?.members.find((m) => m.device_id === 'd0')
+    const m = f.rooms
+      .find((r) => r.id === payload.room_id)
+      ?.members.find((m) => m.device_id === 'd0')
     if (!m) throw Error('not_found')
     m.enabled = !!payload.enabled
   }
@@ -232,7 +281,7 @@ export function consoleCall(base: string, path: string, method: string, input: u
   if (method === 'GET') {
     if (type === 'devices') return ok(f.devices)
     if (type === 'rooms') return ok(f.rooms)
-    if (type === 'settings') return ok(f.settings)
+    if (type === 'settings') return ok(f.settingsView())
     if (type === 'relay-networks') return ok({ pool_enabled: false, networks: [], available: 0 })
     if (type === 'audit') return ok(f.audit)
     return fail()
@@ -242,19 +291,51 @@ export function consoleCall(base: string, path: string, method: string, input: u
   if (type === 'settings') {
     action = 'settings.update'
     target = 'global'
+    if ('relay_maintenance_revision' in body) {
+      const revision = body.relay_maintenance_revision
+      if (body.relay_maintenance === undefined || typeof revision !== 'string' || !revision)
+        return fail('invalid_relay_maintenance')
+      if (revision !== f.settingsView().relay_maintenance_revision)
+        return fail('relay_maintenance_conflict', 409)
+    }
     if ('relay_transport' in body) {
       if (body.relay_transport !== 'dual' && body.relay_transport !== 'tcp')
         return fail('invalid_relay_transport')
     }
     const transport = body.relay_transport ?? f.settings.relay_transport
     const peers: string[] = body.peers ?? f.settings.peers
+    let endpoints: string[]
+    try {
+      if (
+        !Array.isArray(peers) ||
+        !peers.length ||
+        peers.length > 16 ||
+        peers.some((p) => !/^(tcp|udp):\/\//i.test(p) || !new URL(p).port)
+      )
+        return fail('invalid_peers')
+      endpoints = relayAddresses(peers)
+    } catch {
+      return fail('invalid_peers')
+    }
+    const requested = body.relay_maintenance
+    if (
+      requested !== undefined &&
+      (!Array.isArray(requested) ||
+        new Set(requested).size !== requested.length ||
+        requested.some((a: string) => !endpoints.includes(a)))
+    )
+      return fail('invalid_relay_maintenance')
+    const held = endpoints.filter((a) => (requested ?? f.settings.relay_maintenance)?.includes(a))
+    if (held.length === endpoints.length) return fail('relay_maintenance_exhausted')
     if (transport === 'tcp') {
       const addresses = new Set(peers.map((peer) => peer.trim().toLowerCase()))
       for (const address of addresses) {
-        if (!addresses.has(address.replace(/^udp:\/\//, 'tcp://'))) return fail('relay_requires_tcp')
+        if (!addresses.has(address.replace(/^udp:\/\//, 'tcp://')))
+          return fail('relay_requires_tcp')
       }
     }
     f.settings.relay_transport = transport
+    f.settings.relay_maintenance = held
     if (body.peers) f.settings.peers = body.peers
     if (body.subnet_pool) f.settings.subnet_pool = body.subnet_pool
     if ('registration_password' in body) {
@@ -281,17 +362,34 @@ export function consoleCall(base: string, path: string, method: string, input: u
     action = 'room.delete'
   } else if (type === 'rooms' && (room || method === 'POST')) {
     const r = room || f.create(body.name)
+    const { password, code_only, ...fields } = body
+    if (code_only && password !== undefined) return fail('invalid_join_mode')
+    if ((fields.type || r.type) === 'admin' && (code_only || password))
+      return fail('admin_self_join_forbidden')
+    if (password && (!password.trim() || !validLength(password)))
+      return fail('password_length_6_to_72_bytes')
     if (!room) f.rooms.unshift(r)
     target = r.id
     action = room ? 'room.update' : 'room.create'
-    const { password, ...fields } = body
     Object.assign(r, fields)
-    if (password !== undefined || !room || r.type === 'admin') {
-      r.self_join = !!password && r.type !== 'admin'
-      if (r.self_join) f.passwords.set(r.id, password)
+    if (
+      password !== undefined ||
+      code_only ||
+      (code_only === false && r.code_only) ||
+      !room ||
+      r.type === 'admin'
+    ) {
+      r.code_only = code_only === true && r.type !== 'admin'
+      r.self_join = r.code_only || (!!password && r.type !== 'admin')
+      if (r.type === 'admin') delete r.room_code
+      if (r.self_join && !r.code_only) f.passwords.set(r.id, password)
       else f.passwords.delete(r.id)
     }
   } else return fail()
   f.audit.unshift({ id: f.audit.length + 1, action, target, at: now(), actor: 'admin' })
   return ok()
+}
+function validLength(password: string) {
+  const bytes = new TextEncoder().encode(password).length
+  return bytes >= 6 && bytes <= 72
 }

@@ -3,7 +3,7 @@ use crate::engine::{verified_file, Engine, PINNED};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{
     fs::{self, File},
-    io::{self, Seek},
+    io::{self, Read, Seek},
     mem::{offset_of, size_of},
     os::windows::{
         ffi::OsStrExt,
@@ -49,11 +49,24 @@ fn probe(app: &Path) -> Result<&'static str, String> {
 }
 
 pub fn import(source: &str) -> Result<String, String> {
+    import_from(|app| install(app, source, &PINNED))
+}
+
+/// Downloaded bytes never become an arbitrary on-disk archive. Both entry
+/// points use the same staging, per-file pins, commit and final verification.
+pub(super) fn import_download(files: [Vec<u8>; 3]) -> Result<String, String> {
+    import_from(|app| {
+        let _destination = lock_tree(app).map_err(|_| WRITE)?;
+        publish(app, files.each_ref().map(|data| data.as_slice()), &PINNED)
+    })
+}
+
+fn import_from(action: impl FnOnce(&Path) -> Result<(), &'static str>) -> Result<String, String> {
     if cfg!(feature = "installed") {
         return Err("core_installed".into());
     }
     let app = app_dir()?;
-    install(&app, source, &PINNED)?;
+    action(&app)?;
     // Windows requires closing child files before the directory can be
     // renamed. Recheck the published directory before reporting success.
     Engine::preflight(&app.join("core"))?;
@@ -114,12 +127,7 @@ fn lock_tree(path: &Path) -> io::Result<Vec<File>> {
 fn install(app: &Path, source: &str, pins: &[(&str, &str); 3]) -> Result<(), &'static str> {
     let source = local_path(source)?;
     let _destination = lock_tree(app).map_err(|_| WRITE)?;
-    let target = app.join("core");
-    match fs::symlink_metadata(&target) {
-        Ok(_) => return Err(EXISTS),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(WRITE),
-    }
+    check_destination(app)?;
     let _parents = lock_tree(source).map_err(|_| SOURCE)?;
     let mut inputs = Vec::new();
     for &(name, digest) in pins {
@@ -140,6 +148,25 @@ fn install(app: &Path, source: &str, pins: &[(&str, &str); 3]) -> Result<(), &'s
         file.rewind().map_err(|_| SOURCE)?;
         inputs.push(file);
     }
+    let inputs: [File; 3] = inputs.try_into().map_err(|_| SOURCE)?;
+    publish(app, inputs, pins)
+}
+
+fn check_destination(app: &Path) -> Result<(), &'static str> {
+    match fs::symlink_metadata(app.join("core")) {
+        Ok(_) => Err(EXISTS),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(WRITE),
+    }
+}
+
+fn publish<R: Read>(
+    app: &Path,
+    inputs: [R; 3],
+    pins: &[(&str, &str); 3],
+) -> Result<(), &'static str> {
+    check_destination(app)?;
+    let target = app.join("core");
     let mut stage = Stage::create(app).map_err(|_| WRITE)?;
     for (&(name, digest), mut input) in pins.iter().zip(inputs) {
         stage.copy(name, &mut input, digest).map_err(|_| WRITE)?;
@@ -178,7 +205,7 @@ impl Stage {
         Ok(stage)
     }
 
-    fn copy(&mut self, name: &str, input: &mut File, digest: &str) -> io::Result<()> {
+    fn copy(&mut self, name: &str, input: &mut impl Read, digest: &str) -> io::Result<()> {
         let path = self.path.join(name);
         let mut output = File::options()
             .write(true)
@@ -294,6 +321,22 @@ mod tests {
         assert_eq!(install(app, path, &fixtures), Err(EXISTS));
         assert_eq!(fs::read(target.join("Packet.dll")).unwrap(), b"keep");
         assert_eq!(fs::read_dir(app).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn downloaded_bytes_use_the_same_pins_and_cleanup_as_manual_import() {
+        let scratch = Scratch::new();
+        let app = &scratch.0;
+        let fixture = [b"inert".as_slice(); 3];
+        let hash = format!("{:x}", Sha256::digest(b"inert"));
+        let pins = PINNED.map(|(name, _)| (name, hash.as_str()));
+        let mut corrupted = fixture;
+        corrupted[2] = b"bad";
+        assert_eq!(publish(app, corrupted, &pins), Err(WRITE));
+        assert_eq!(fs::read_dir(app).unwrap().count(), 0);
+        publish(app, fixture, &pins).unwrap();
+        assert_eq!(publish(app, fixture, &pins), Err(EXISTS));
+        assert_eq!(fs::read_dir(app.join("core")).unwrap().count(), 3);
     }
 
     #[test]

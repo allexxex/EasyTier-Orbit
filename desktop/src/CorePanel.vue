@@ -4,14 +4,15 @@ import {
   Check,
   CircleAlert,
   Cpu,
+  Download,
   ExternalLink,
   FolderOpen,
   RefreshCw,
 } from '@lucide/vue'
 import type { useCore } from './core'
 
-defineProps<{ core: ReturnType<typeof useCore>; installed: boolean; fromSettings: boolean }>()
-defineEmits<{ back: [] }>()
+defineProps<{ core: ReturnType<typeof useCore>; installed: boolean; fromSettings: boolean; waiting: number }>()
+defineEmits<{ back: []; resume: [] }>()
 </script>
 
 <template>
@@ -46,26 +47,30 @@ defineEmits<{ back: [] }>()
       不会覆盖它。请将便携版解压到新目录，再从那里导入内核。
     </p>
     <template v-else-if="core.state === 'missing'">
-      <p>下载并解压原版 Windows x86_64 压缩包。已有文件可直接选择解压后的文件夹。</p>
+      <button class="primary wide auto" data-testid="core-download" :disabled="!!core.task" @click="core.perform('download')">
+        <Download />{{ core.task === 'download' ? '正在下载并校验…' : '从 GitHub 下载并导入 · 40.3 MiB' }}
+      </button>
       <button
         class="release-link"
         data-testid="core-release"
         :disabled="!!core.task"
         @click="core.perform('link')"
       >
-        前往 EasyTier 官方发布页<ExternalLink />
+        手动下载原版压缩包<ExternalLink />
       </button>
       <div class="file-list">
-        <span>所选文件夹应直接包含</span>
+        <span>也可以选择已解压的本地文件夹，需直接包含</span>
         <code>easytier-core.exe</code><code>Packet.dll</code><code>wintun.dll</code>
       </div>
-      <p class="note">只校验和复制以上文件。导入不会启动内核或连接网络。</p>
+      <p class="note">只导入这三个文件。校验通过后仍需手动连接服务器。</p>
     </template>
     <p v-else>请确认 Orbit 已完整解压到本地磁盘，再重新检查内核。</p>
     <p v-if="core.error" role="alert"><CircleAlert />{{ core.error }}</p>
+    <button v-if="!core.needed && waiting" class="outline wide" data-testid="core-resume"
+      :disabled="!!core.task" @click="$emit('resume')">恢复上次连接的 {{ waiting }} 台服务器</button>
     <button
       v-if="core.state === 'missing' && !installed"
-      class="primary wide"
+      class="outline wide"
       data-testid="core-pick"
       :disabled="!!core.task"
       @click="core.perform('import')"
@@ -86,6 +91,7 @@ defineEmits<{ back: [] }>()
 </template>
 
 <style scoped>
+.wide.auto { margin-top: 0; font-size:13px }
 h2,
 .runtime,
 .file-list {

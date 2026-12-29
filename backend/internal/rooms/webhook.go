@@ -117,12 +117,15 @@ type myRoom struct {
 // Explicit projection: never embed the administrator's memberView, device
 // identifiers or real hostnames in the device-facing roster.
 type rosterMember struct {
-	Alias  string `json:"hostname"`
-	Role   string `json:"role"`
-	IP     string `json:"virtual_ip"`
-	Online bool   `json:"online"`
-	Self   bool   `json:"self"`
-	order  string // random per-membership UUID, never sent
+	Alias         string   `json:"hostname"`
+	Role          string   `json:"role"`
+	IP            string   `json:"virtual_ip"`
+	Online        bool     `json:"online"`
+	Self          bool     `json:"self"`
+	Connection    string   `json:"connection,omitempty"`
+	RelayIndex    int      `json:"relay_index,omitempty"`
+	LinkLatencyMS *float64 `json:"link_latency_ms,omitempty"`
+	order         string   // random per-membership UUID, never sent
 }
 
 func (s *Service) rosterEntry(m member, caller string, online bool) rosterMember {
@@ -267,7 +270,9 @@ func (s *Service) myRooms(w http.ResponseWriter, r *http.Request) error {
 			room.OnlineMembers++
 		}
 		if room.Members != nil {
-			room.Members = append(room.Members, s.rosterEntry(m, d.ID, online))
+			entry := s.rosterEntry(m, d.ID, online)
+			s.annotate(&entry, room, m)
+			room.Members = append(room.Members, entry)
 		}
 		owned[m.RoomID] = room
 	}

@@ -9,7 +9,9 @@ EasyTier Orbit 是一个独立开发的虚拟局域网客户端和房间管理�
 
 ## 0.9 开发分支
 
-便携客户端新增原生内核导入和按服务器查看的中继延迟趋势。首次运行缺少内核时，先选择已解压的 EasyTier 2.7.2 Windows x86_64 文件夹。导入完成后需要自行点击连接。仅管理服务器可以跳过这一步。详见 [0.9 使用说明](desktop/README.md)。
+便携客户端可以按需下载并校验原版 EasyTier 2.7.2，也可以导入本地文件夹。新增邀请链接、成员连接路径、链路 RTT 趋势、只读自检和多服务器托盘菜单。仅管理服务器可以跳过内核导入。详见 [0.9 使用说明](desktop/README.md)。
+
+配套后端和管理端新增中继观测、维护模式，以及由管理员明确开启的仅凭房间号加入。已有房间沿用原先的中继和加入策略。使用邀请落地页需同时更新设备接入端和 Orbit Edge。旧后端缺少连接信息时，桌面端会显示路径未知。
 
 以下下载步骤适用于已发布的 [v0.8.0](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.8.0)，该版本仍使用脚本或手动复制导入内核。
 
@@ -18,7 +20,7 @@ EasyTier Orbit 是一个独立开发的虚拟局域网客户端和房间管理�
 1. 在 Releases 页面下载同一版本的 `EasyTier-Orbit-0.8.0-win-x64.zip` 和 `SHA256SUMS`。先核对校验值，再完整解压。Windows 需要 WebView2 和 Visual C++ x64 运行库。
 2. 仅管理服务器时，直接打开 `easytier-orbit.exe` 并添加管理地址。要加入虚拟局域网，请先按 [0.8 内核导入说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.8.0/desktop/README.md)导入原版 EasyTier 2.7.2 Windows x86_64 文件。
 3. 向管理员取得 Orbit 设备接入地址。首次使用不预填服务器。服务器可以要求报到密码，报到成功后才显示用房间号加入的入口。
-4. 输入房间号与可选的房间密码，或等待管理员分配。看到虚拟 IP 后即可测试连接。不同服务器的报到和管理身份分别保存。
+4. 在 0.8 中输入房间号和房间密码，或等待管理员分配。看到虚拟 IP 后即可测试连接。不同服务器的报到和管理身份分别保存。
 
 ```powershell
 Get-FileHash .\EasyTier-Orbit-0.8.0-win-x64.zip -Algorithm SHA256

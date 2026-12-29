@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { demo, message, reason } from './api'
 
 type CoreStatus = 'ready' | 'missing' | 'invalid' | 'unknown'
-type Task = 'check' | 'import' | 'link'
+type Task = 'check' | 'import' | 'link' | 'download'
 const labels = { ready: '已就绪', missing: '未导入', invalid: '文件异常', unknown: '待检查' }
 
 export function useCore() {
@@ -28,7 +28,7 @@ export function useCore() {
       if (action === 'link') return await invoke<void>('core_release')
       // The picker and local paths live entirely in Rust. Cancellation returns null.
       const result = await invoke<CoreStatus | null>(
-        action === 'check' ? 'core_status' : 'import_core',
+        action === 'check' ? 'core_status' : action === 'download' ? 'download_core' : 'import_core',
       )
       if (result === null && action === 'import') return
       if (result !== 'ready' && result !== 'missing' && result !== 'invalid')

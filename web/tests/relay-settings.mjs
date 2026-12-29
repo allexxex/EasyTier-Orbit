@@ -41,7 +41,9 @@ modules['./store'] = {
   },
 }
 const { descriptor } = parse(read('Manage.vue'), { filename: 'Manage.vue' })
-const component = compile(compileScript(descriptor, { id: 'settings', inlineTemplate: true }).content).default
+const component = compile(
+  compileScript(descriptor, { id: 'settings', inlineTemplate: true }).content
+).default
 const scope = Vue.effectScope()
 const render = scope.run(() => component.setup({}))
 const nodes = (v) => [v, ...(Array.isArray(v.children) ? v.children.flatMap(nodes) : [])]
@@ -70,7 +72,12 @@ assert.equal(toggle()['aria-checked'], false)
 toggle().onClick()
 submit()
 assert.deepEqual(changes, [{ relay_transport: 'tcp' }])
-assert.deepEqual(settings(), { ...before, relay_transport: 'tcp' })
+assert.notEqual(settings().relay_maintenance_revision, before.relay_maintenance_revision)
+assert.deepEqual(settings(), {
+  ...before,
+  relay_transport: 'tcp',
+  relay_maintenance_revision: settings().relay_maintenance_revision,
+})
 assert.ok(save().disabled)
 toggle().onClick()
 submit()
@@ -103,6 +110,44 @@ for (const mode of ['unknown', undefined]) {
 find((v) => v.props?.placeholder === '10.84.0.0/16').props['onUpdate:modelValue']('10.128.0.0/16')
 submit()
 assert.deepEqual(changes[2], { subnet_pool: '10.128.0.0/16' })
+const maintenance = () => find((v) => v.props?.['data-testid'] === 'relay-maintenance')?.props
+const confirmHold = () => find((v) => v.children?.trim?.() === '确认进入维护')?.props
+ui.settings = settings()
+await Vue.nextTick()
+maintenance().onClick()
+assert.equal(confirmHold().disabled, false)
+ui.settings = { ...settings(), relay_maintenance: [before.relay_status[1].address] }
+await Vue.nextTick()
+assert.equal(confirmHold().disabled, true)
+confirmHold().onClick()
+assert.equal(changes.length, 3)
+ui.settings = { ...settings(), relay_maintenance: undefined, relay_status: undefined }
+await Vue.nextTick()
+assert.equal(maintenance(), undefined)
+// The cached UI cannot see an overlapping administrator's change until PATCH.
+ui.settings = settings()
+await Vue.nextTick()
+const revision = ui.settings.relay_maintenance_revision
+assert.ok(revision)
+maintenance().onClick()
+const held = [ui.settings.relay_status[1].address]
+example('settings', 'PATCH', { relay_maintenance: held, relay_maintenance_revision: revision })
+assert.throws(() => confirmHold().onClick(), { message: model.errors.relay_maintenance_conflict })
+assert.equal(changes.at(-1).relay_maintenance_revision, revision)
+assert.deepEqual(settings().relay_maintenance, held)
+ui.settings = settings()
+await Vue.nextTick()
+assert.ok(confirmHold().disabled)
+// A legacy maintenance endpoint does not accept extra request properties.
+ui.settings = { ...settings(), relay_status: undefined }
+await Vue.nextTick()
+example('settings', 'PATCH', { relay_maintenance: [] })
+ui.settings = { ...settings(), relay_maintenance_revision: undefined }
+await Vue.nextTick()
+maintenance().onClick()
+confirmHold().onClick()
+assert.deepEqual(changes.at(-1), { relay_maintenance: [before.relay_status[0].address] })
+example('settings', 'PATCH', { relay_maintenance: [] })
 scope.stop()
 
 const current = settings()
@@ -110,9 +155,40 @@ for (const [data, code] of [
   [{ relay_transport: 'unknown' }, 'invalid_relay_transport'],
   [{ relay_transport: 'tcp', peers: ['udp://lab.test:3', 'tcp://lab.test:4'] }, 'relay_requires_tcp'],
   [{ relay_transport: 'tcp', peers: ['udp://one.test:3', 'tcp://two.test:3'] }, 'relay_requires_tcp'],
+  [{ relay_maintenance: current.relay_status.map((r) => r.address) }, 'relay_maintenance_exhausted'],
+  [{ relay_maintenance: ['missing.test:11010'] }, 'invalid_relay_maintenance'],
+  [
+    { relay_maintenance: [current.relay_status[0].address, current.relay_status[0].address] },
+    'invalid_relay_maintenance',
+  ],
 ]) {
   assert.ok(model.errors[code])
   assert.throws(() => example('settings', 'PATCH', data), { message: model.errors[code] })
   assert.deepEqual(settings(), current)
 }
+const patch = (data) => example('settings', 'PATCH', data)
+const host = '[2001:db8::1]'
+const peers = ['tcp://' + host + ':4', 'udp://' + host + ':4', 'tcp://' + host + ':5']
+patch({ peers, relay_maintenance: [host + ':4'] })
+assert.deepEqual(
+  settings().relay_status.map((r) => [r.address, r.maintenance]),
+  [
+    [host + ':4', true],
+    [host + ':5', false],
+  ]
+)
+assert.throws(() => patch({ peers: peers.slice(0, 2) }), {
+  message: model.errors.relay_maintenance_exhausted,
+})
+example('rooms', 'POST', { name: '维护测试', type: 'game' })
+assert.deepEqual(
+  settings().relay_status.map((r) => r.rooms),
+  [0, 1]
+)
+patch({ relay_maintenance: [] })
+assert.deepEqual(
+  settings().relay_status.map((r) => r.rooms),
+  [0, 1]
+)
+console.log('PASS relay maintenance conflicts, legacy servers, IPv6 grouping and new-room scope')
 console.log('PASS relay draft, reset, minimal PATCH, concurrent updates, legacy servers, TCP pairs')

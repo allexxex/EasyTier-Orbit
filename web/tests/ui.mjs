@@ -115,6 +115,135 @@ async function stable(width, height) {
     'overflow ' + width
   )
 }
+async function verifyOfflineInvites() {
+  step = 'offline invite validation'
+  // Give the local showcase an HTTPS admin origin so that the same-origin check runs too.
+  // The page and clipboard are both local fixtures. Never contact the host or touch the OS clipboard.
+  const admin = 'https://console.example.test/'
+  await page.context().setOffline(true)
+  await page.route(admin, (route) => route.fulfill({ path: fileURLToPath(base), contentType: 'text/html' }))
+  await page.addInitScript(() => {
+    window.copies = []
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        async writeText(value) {
+          if (window.denyCopy) throw new DOMException('Denied', 'NotAllowedError')
+          window.copies.push(value)
+        },
+      },
+    })
+  })
+  await page.goto(admin)
+  const share = detail.getByTestId('invite-share')
+  const entry = detail.getByLabel('邀请使用的设备接入地址', { exact: true })
+  const link = detail.getByLabel('邀请链接', { exact: true })
+  const copy = detail.getByTestId('copy-invite')
+  const copies = () => page.evaluate(() => window.copies)
+  for (const name of ['私人网络', '落日小队']) {
+    await card(name).click()
+    await detail.getByRole('heading', { name, exact: true }).waitFor()
+    assert.equal(await share.count(), 0)
+    await click('关闭详情')
+  }
+  const protectedRoom = '方块生存服'
+  await card(protectedRoom).click()
+  await share.click()
+  assert.equal(await entry.inputValue(), '')
+  assert.equal(await copy.count(), 0)
+  const code = (await card(protectedRoom).locator('.code').innerText()).trim()
+  assert.match(code, /^[A-Z0-9]{6}$/)
+  await entry.fill('https://device.example.test:8443')
+  await copy.waitFor()
+  for (const invalid of [
+    admin,
+    'https://CONSOLE.example.test:443',
+    'https://console.example.test.',
+    'https://device.example.test.:8443',
+    'https://' + 'dev.'.repeat(260) + 'example.test',
+    'https://' + '测.'.repeat(140) + 'example.test', // IDNA normalization pushes the origin over 1024.
+    'http://device.example.test',
+    'udp://device.example.test:22020/admin',
+    'https://user@device.example.test',
+    'https://device.example.test/api',
+    'https://device.example.test?token=demo',
+    'https://device.example.test#demo',
+    'https://device.example.test:0',
+    'https://device.example.test:65536',
+    'https://device.example.test:',
+    'https://device.example.test\\path',
+    'https://device%2eexample.test',
+  ]) {
+    await entry.fill(invalid)
+    await detail.getByText(/请填写独立的 HTTPS 设备接入地址/).waitFor()
+    assert.equal(await link.count(), 0)
+    assert.equal(await copy.count(), 0)
+  }
+  assert.deepEqual(await copies(), [])
+  await entry.fill('  https://DEVICE.example.test:8443/  ')
+  const expected = 'https://device.example.test:8443/invite#' + code
+  assert.equal(await link.inputValue(), expected)
+  assert.notEqual(await link.getAttribute('readonly'), null)
+  await copy.click()
+  await css('.toast').filter({ hasText: '已复制邀请链接' }).waitFor()
+  assert.deepEqual(await copies(), [expected])
+  await page.evaluate(() => (window.denyCopy = true))
+  await copy.click()
+  await css('.toast').filter({ hasText: '手动复制' }).waitFor()
+  await link.focus()
+  assert.equal(
+    await link.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd)),
+    expected
+  )
+  assert.deepEqual(await copies(), [expected])
+  await page.evaluate(() => (window.denyCopy = false))
+  await click('关闭详情')
+  pass('offline invite validation, admin origin rejection, exact clipboard content and manual fallback')
+
+  step = 'offline code-only creation and invitation'
+  const name = '免密邀请测试'
+  await click('创建房间')
+  await fill('房间名称', name)
+  const toggle = modal.getByRole('switch', { name: '允许通过房间号加入' })
+  assert.equal(await toggle.isChecked(), false)
+  await toggle.click()
+  const mode = modal.getByLabel('加入方式', { exact: true })
+  const password = modal.getByLabel('房间密码', { exact: true })
+  assert.equal(await mode.locator('option:checked').textContent(), '房间号和密码')
+  await password.fill('discard-this-demo-value')
+  await mode.selectOption({ label: '仅凭房间号' })
+  assert.equal(await password.count(), 0)
+  await mode.selectOption({ label: '房间号和密码' })
+  assert.equal(await password.inputValue(), '')
+  await mode.selectOption({ label: '仅凭房间号' })
+  await confirm('创建房间')
+  await card(name).click()
+  await detail.getByText(/仅凭房间号加入/).waitFor()
+  const openCode = (await card(name).locator('.code').innerText()).trim()
+  assert.notEqual(openCode, code)
+  await share.click()
+  assert.equal(await entry.inputValue(), '')
+  await entry.fill('https://[2001:db8::1]:8443/')
+  await stable(320, 675)
+  await copy.click()
+  assert.deepEqual(await copies(), [expected, 'https://[2001:db8::1]:8443/invite#' + openCode])
+  await stable(1440, 940)
+  await click('暂停房间', detail)
+  await confirm('确认暂停房间')
+  await text('已暂停', detail).waitFor()
+  assert.equal(await share.count(), 0)
+  assert.equal(await copy.count(), 0)
+  await click('启用房间', detail)
+  await confirm('确认启用房间')
+  await share.waitFor()
+  await click('编辑房间', detail)
+  assert.equal(await mode.locator('option:checked').textContent(), '仅凭房间号')
+  await toggle.click()
+  await confirm()
+  await detail.getByText(/仅管理员分配/).waitFor()
+  assert.equal(await share.count(), 0)
+  assert.equal(await copy.count(), 0)
+  pass('explicit code-only creation, password clearing, IPv6 invitation, pause and self-join disable')
+}
 async function verify() {
   step = 'entry'
   base = await prepare()
@@ -184,6 +313,33 @@ async function verify() {
   await confirm('确认设为管理员设备')
   await css('[role=switch][aria-checked=true]').first().waitFor()
   step = 'settings'
+  if (!lab) {
+    const rows = page.getByTestId('relay-row')
+    const maintenance = page.getByTestId('relay-maintenance')
+    await rows.nth(1).waitFor()
+    assert.equal(await rows.count(), 2) // TCP and UDP on the same endpoint are grouped.
+    assert.match(await rows.first().innerText(), /已观测.*平均链路 RTT 18.4 ms.*观测连接 3.*房间引用 4/s)
+    assert.match(await rows.last().innerText(), /暂无观测.*平均链路 RTT —.*观测连接 0/s)
+    await maintenance.first().click()
+    await stable(320, 675)
+    await click('取消', rows.first())
+    assert.equal(await btn('退出维护').count(), 0)
+    await stable(1440, 940)
+    const peer = page.getByLabel('中继地址 1', { exact: true })
+    await peer.fill('tcp://other.example.test:11010')
+    assert.ok(await maintenance.first().isDisabled())
+    await click('重新载入')
+    await maintenance.first().click()
+    await click('确认进入维护')
+    await btn('退出维护').waitFor()
+    assert.match(await rows.first().innerText(), /维护中.*房间引用 4/s)
+    assert.ok(await maintenance.last().isDisabled())
+    await click('退出维护')
+    await click('确认退出维护')
+    await btn('退出维护').waitFor({ state: 'detached' })
+    assert.ok(await maintenance.last().isEnabled())
+    pass('relay observations, grouped endpoints, guarded maintenance & resume')
+  }
   const registrationSwitch = page.getByRole('switch', { name: '报到密码', exact: true })
   const registrationField = page.getByLabel('新报到密码', { exact: true })
   assert.equal(await registrationSwitch.getAttribute('aria-checked'), 'false')
@@ -295,6 +451,28 @@ async function verify() {
   await detail.locator('.tabs button').first().click()
   for (const id of [host, guest]) await text('运行中', row(id)).waitFor({ timeout: 65000 })
   pass('role, rule create/edit, password rotation & resync')
+  step = 'code-only join mode'
+  const joinMode = modal.getByLabel('加入方式', { exact: true })
+  const passwordField = modal.getByLabel('房间密码', { exact: true })
+  await click('编辑房间', detail)
+  assert.equal(await passwordField.getAttribute('required'), null)
+  await joinMode.selectOption({ label: '仅凭房间号' })
+  assert.equal(await passwordField.count(), 0)
+  await confirm()
+  await detail.getByText(/仅凭房间号加入/).waitFor()
+  await click('编辑房间', detail)
+  assert.equal(await joinMode.locator('option:checked').textContent(), '仅凭房间号')
+  await joinMode.selectOption({ label: '房间号和密码' })
+  assert.notEqual(await passwordField.getAttribute('required'), null)
+  await fill('房间密码', randomBytes(8).toString('hex'))
+  await confirm()
+  await detail.getByText(/房间号和密码加入/).waitFor()
+  await click('编辑房间', detail)
+  await modal.getByRole('switch', { name: '允许通过房间号加入' }).click()
+  await confirm()
+  await detail.getByText(/仅管理员分配/).waitFor()
+  for (const id of [host, guest]) await text('运行中', row(id)).waitFor()
+  pass('explicit code-only opt-in, password reset, self-join off and current members preserved')
   step = 'remove by drag'
   await row(guest).dragTo(css('.remove-zone'))
   await confirm('确认移出房间')
@@ -330,6 +508,7 @@ async function verify() {
     await btn('登录').waitFor()
   }
   pass('block, unblock, audit & logout')
+  if (!lab) await verifyOfflineInvites()
   assert.deepEqual(failures, [])
 }
 try {

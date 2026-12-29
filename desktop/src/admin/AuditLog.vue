@@ -8,7 +8,7 @@ const search = ref('')
 const actions: Record<string, string> = {
   'room.create': '创建房间',
   'room.update': '更新房间',
-  'room.password': '修改入房密码',
+  'room.password': '更新加入方式或密码',
   'room.delete': '删除房间',
   'room.expired': '房间到期',
   'device.register': '设备报到',

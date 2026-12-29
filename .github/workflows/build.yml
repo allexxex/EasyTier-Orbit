@@ -36,6 +36,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm run build
+          pnpm run test
       - name: Test and build the control plane
         working-directory: backend
         run: |

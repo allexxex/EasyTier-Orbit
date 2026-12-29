@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { KeyRound, Network, Plus, RadioTower, Trash2, X } from '@lucide/vue'
-import { errors, type Settings, type Relay, type Mutation } from './types'
+import { errors, type Settings, type Relay, type RelayObservation, type Mutation } from './types'
 
 type DefaultsPatch = Partial<Pick<Settings, 'subnet_pool' | 'peers' | 'relay_transport'>>
 const props = defineProps<{
@@ -19,7 +19,11 @@ const hasTransport = computed(
 )
 const baseline = ref('')
 const defaults = computed(() =>
-  JSON.stringify([props.settings.subnet_pool, props.settings.peers, props.settings.relay_transport]),
+  JSON.stringify([
+    props.settings.subnet_pool,
+    props.settings.peers,
+    props.settings.relay_transport,
+  ]),
 )
 const draft = computed(() =>
   JSON.stringify([subnet.value.trim(), peers.value.map((p) => p.trim()), transport.value]),
@@ -31,7 +35,39 @@ const duplicatePeers = computed(() => {
   return new Set(addresses).size !== addresses.length
 })
 const required = computed(() => props.settings.registration_password_required)
-const mode = ref<'disable' | 'enable' | 'change' | 'defaults'>('defaults')
+const mode = ref<'disable' | 'enable' | 'change' | 'defaults' | 'maintenance'>('defaults')
+const relays = computed(() =>
+  Array.isArray(props.settings.relay_maintenance) && Array.isArray(props.settings.relay_status)
+    ? props.settings.relay_status
+    : [],
+)
+const available = computed(() => relays.value.filter((r) => !r.maintenance).length)
+// Live measurements can change while the confirmation is open. Only configuration changes invalidate it.
+const relayRevision = computed(() =>
+  JSON.stringify([
+    props.settings.peers,
+    props.settings.relay_maintenance,
+    props.settings.relay_maintenance_revision,
+  ]),
+)
+const pending = ref<{ address: string; enter: boolean; revision: string }>()
+const relayStale = computed(() => {
+  const item = pending.value
+  return (
+    !item ||
+    item.revision !== relayRevision.value ||
+    dirty.value ||
+    conflict.value ||
+    !relays.value.some((r) => r.address === item.address && r.maintenance !== item.enter) ||
+    (item.enter && available.value <= 1)
+  )
+})
+function changeMaintenance(r: RelayObservation) {
+  if (props.busy || dirty.value || conflict.value || (!r.maintenance && available.value <= 1))
+    return
+  pending.value = { address: r.address, enter: !r.maintenance, revision: relayRevision.value }
+  void open('maintenance')
+}
 const modal = ref<HTMLDialogElement>()
 const password = ref<HTMLInputElement>()
 const error = ref('')
@@ -42,13 +78,15 @@ const heading = computed(
       enable: '开启报到密码',
       change: '修改报到密码',
       defaults: '保存新房间默认设置',
+      maintenance: pending.value?.enter ? '进入维护' : '退出维护',
     })[mode.value],
 )
 const patch = computed(() => {
   const normalized = peers.value.map((p) => p.trim())
   const changes: DefaultsPatch = {}
   if (subnet.value.trim() !== props.settings.subnet_pool) changes.subnet_pool = subnet.value.trim()
-  if (JSON.stringify(normalized) !== JSON.stringify(props.settings.peers)) changes.peers = normalized
+  if (JSON.stringify(normalized) !== JSON.stringify(props.settings.peers))
+    changes.peers = normalized
   if (hasTransport.value && transport.value && transport.value !== props.settings.relay_transport)
     changes.relay_transport = transport.value
   return changes
@@ -69,7 +107,7 @@ watch(
   { immediate: true },
 )
 watch(required, () => {
-  if (mode.value !== 'defaults' && !props.busy) modal.value?.close()
+  if ((isPassword.value || mode.value === 'disable') && !props.busy) modal.value?.close()
 })
 
 function clear() {
@@ -88,10 +126,25 @@ async function open(action: typeof mode.value) {
 
 async function confirm() {
   if (props.busy) return
-  let changes: DefaultsPatch & { registration_password?: string }
+  let changes: DefaultsPatch & {
+    registration_password?: string
+    relay_maintenance?: string[]
+    relay_maintenance_revision?: string
+  }
   if (mode.value === 'defaults') {
     if (conflict.value || !dirty.value) return
     changes = patch.value
+  } else if (mode.value === 'maintenance') {
+    const item = pending.value
+    if (relayStale.value || !item) return
+    const held = props.settings.relay_maintenance || []
+    changes = {
+      relay_maintenance: item.enter
+        ? [...held, item.address]
+        : held.filter((a) => a !== item.address),
+    }
+    if (props.settings.relay_maintenance_revision)
+      changes.relay_maintenance_revision = props.settings.relay_maintenance_revision
   } else {
     if (required.value !== (mode.value !== 'enable')) {
       error.value = '报到设置已更新，请关闭后重新操作。'
@@ -115,9 +168,11 @@ async function confirm() {
     await nextTick()
     error.value =
       props.failure ||
-      (mode.value === 'defaults'
-        ? '未能保存，请检查网段和中继地址后重试。'
-        : '报到设置未能保存，请重试。')
+      (mode.value === 'maintenance'
+        ? '维护状态未能保存，请刷新后重试。'
+        : mode.value === 'defaults'
+          ? '未能保存，请检查网段和中继地址后重试。'
+          : '报到设置未能保存，请重试。')
   }
 }
 </script>
@@ -205,7 +260,13 @@ async function confirm() {
       <p v-if="conflict" role="alert">服务器配置已变更，请重新载入后再编辑。</p>
       <p v-else-if="duplicatePeers" role="alert">中继地址重复，请删除重复项或更换地址。</p>
       <div class="actions">
-        <button v-if="dirty || conflict" type="button" class="outline" :disabled="busy" @click="reset">
+        <button
+          v-if="dirty || conflict"
+          type="button"
+          class="outline"
+          :disabled="busy"
+          @click="reset"
+        >
           {{ conflict ? '重新载入' : '撤销更改' }}
         </button>
         <button
@@ -271,6 +332,41 @@ async function confirm() {
         </dl>
       </section>
     </div>
+    <section v-if="relays.length" class="section-box relay-monitor">
+      <h3><RadioTower />中继状态</h3>
+      <p>根据运行中设备的近期上报统计。暂无观测不代表离线。维护仅影响新房间。</p>
+      <small v-if="dirty || conflict">请先保存或撤销默认设置的更改，再调整维护状态。</small>
+      <small v-else-if="available <= 1">{{ errors.relay_maintenance_exhausted }}</small>
+      <div v-for="r in relays" :key="r.address" class="relay-row" data-testid="relay-row">
+        <div>
+          <strong>{{ r.address }}</strong>
+          <small>
+            {{ r.state === 'observed' ? '已观测' : '暂无观测'
+            }}{{ r.maintenance ? ' · 维护中' : '' }}
+          </small>
+        </div>
+        <div class="relay-numbers">
+          <span
+            >平均链路 RTT
+            {{
+              r.state === 'observed' && r.latency_ms != null
+                ? +r.latency_ms.toFixed(2) + ' ms'
+                : '—'
+            }}</span
+          >
+          <span>观测连接 {{ r.connections }}</span>
+          <span>房间引用 {{ r.rooms }}</span>
+        </div>
+        <button
+          class="outline"
+          data-testid="relay-maintenance"
+          :disabled="busy || dirty || conflict || (!r.maintenance && available <= 1)"
+          @click="changeMaintenance(r)"
+        >
+          {{ r.maintenance ? '退出维护' : '进入维护' }}
+        </button>
+      </div>
+    </section>
   </div>
 
   <dialog
@@ -305,10 +401,20 @@ async function confirm() {
           </div>
           <div v-if="patch.relay_transport">
             <dt>中继连接方式</dt>
-            <dd>{{ patch.relay_transport === 'tcp' ? '仅用 TCP' : '按节点地址使用 TCP 或 UDP' }}</dd>
+            <dd>
+              {{ patch.relay_transport === 'tcp' ? '仅用 TCP' : '按节点地址使用 TCP 或 UDP' }}
+            </dd>
           </div>
         </dl>
         <p v-if="conflict" role="alert">服务器配置已变更，请返回并重新载入。</p>
+      </template>
+      <template v-else-if="mode === 'maintenance' && pending">
+        <p class="relay-address">{{ pending.address }}</p>
+        <p>
+          {{ pending.enter ? '新房间将跳过该中继。' : '新房间可再次使用该中继。' }}同一地址和端口的
+          TCP、UDP 同时生效，已有房间保持不变。
+        </p>
+        <p v-if="relayStale" role="alert">中继设置已变更，请返回重新选择。</p>
       </template>
       <p v-else-if="mode === 'disable'">
         关闭后，知道设备接入地址的任何人都可以报到。各房间的入房条件保持不变。
@@ -338,9 +444,21 @@ async function confirm() {
           class="primary"
           :class="{ destructive: mode === 'disable' }"
           data-testid="settings-confirm"
-          :disabled="busy || (mode === 'defaults' && (conflict || !dirty))"
+          :disabled="
+            busy ||
+            (mode === 'defaults' && (conflict || !dirty)) ||
+            (mode === 'maintenance' && relayStale)
+          "
         >
-          {{ mode === 'disable' ? '确认关闭' : mode === 'enable' ? '确认开启' : '确认保存' }}
+          {{
+            mode === 'maintenance'
+              ? '确认' + heading
+              : mode === 'disable'
+                ? '确认关闭'
+                : mode === 'enable'
+                  ? '确认开启'
+                  : '确认保存'
+          }}
         </button>
       </div>
     </form>
@@ -462,6 +580,42 @@ dl div:has([data-testid='settings-config']) {
 }
 .primary.destructive {
   background: #c74646;
+}
+.relay-monitor {
+  grid-column: 1 / -1;
+}
+.relay-row,
+.relay-numbers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 13px;
+}
+.relay-row {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hair);
+}
+.relay-row > div:first-child {
+  flex: 1 1 175px;
+}
+.relay-row > div:first-child,
+.relay-address {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.relay-numbers {
+  font-variant-numeric: tabular-nums;
+}
+.relay-row button {
+  margin-left: auto;
+}
+@media (max-width: 880px) {
+  .relay-numbers {
+    order: 1;
+    width: 100%;
+  }
 }
 @media (max-width: 820px) {
   .server-columns,

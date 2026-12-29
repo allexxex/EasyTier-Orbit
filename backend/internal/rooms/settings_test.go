@@ -191,6 +191,14 @@ func TestRelayTransportSwitchAndRestore(t *testing.T) {
 		delete(want, c.Network.Name)
 	}
 	restored := f.call(200, "PATCH", settingsPath, f.admin, object{"relay_transport": "dual", "peers": full})
+	// Two rooms now refer to each relay. Observations are not configuration.
+	for _, status := range restored["relay_status"].([]any) {
+		if status.(map[string]any)["rooms"] != float64(2) {
+			t.Fatal("wrong reference count for existing rooms")
+		}
+	}
+	delete(before, "relay_status")
+	delete(restored, "relay_status")
 	if !reflect.DeepEqual(before, restored) {
 		t.Fatal("restoring dual lost original settings")
 	}

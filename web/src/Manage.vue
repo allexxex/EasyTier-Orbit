@@ -31,7 +31,15 @@ import {
   show,
   demo,
 } from './store'
-import { stamp, label, symbol, errors, validRegistrationPassword, type Settings } from './model'
+import {
+  stamp,
+  label,
+  symbol,
+  errors,
+  validRegistrationPassword,
+  type Settings,
+  type RelayObservation,
+} from './model'
 const q = ref(''),
   filter = ref('全部')
 const rows = computed(() => {
@@ -91,6 +99,57 @@ function apply() {
   }
   void save('settings', 'PATCH', patch, '默认设置已保存', reset)
 }
+const relays = computed(() =>
+  Array.isArray(ui.settings?.relay_maintenance) && Array.isArray(ui.settings?.relay_status)
+    ? ui.settings.relay_status
+    : []
+)
+const available = computed(() => relays.value.filter((r) => !r.maintenance).length)
+const maintenance = ref<{ address: string; enter: boolean; revision: string }>()
+const relayRevision = computed(() =>
+  JSON.stringify([
+    ui.settings?.peers,
+    ui.settings?.relay_maintenance,
+    ui.settings?.relay_maintenance_revision,
+  ])
+)
+const relayStale = computed(() => {
+  const item = maintenance.value
+  return (
+    !item ||
+    item.revision !== relayRevision.value ||
+    dirty.value ||
+    !relays.value.some((r) => r.address === item.address && r.maintenance !== item.enter) ||
+    (item.enter && available.value <= 1)
+  )
+})
+function resetMaintenance() {
+  maintenance.value = undefined
+}
+function changeMaintenance(r: RelayObservation) {
+  if (ui.busy || dirty.value || (!r.maintenance && available.value <= 1)) return
+  maintenance.value = { address: r.address, enter: !r.maintenance, revision: relayRevision.value }
+}
+function saveMaintenance() {
+  const item = maintenance.value
+  if (ui.busy || !item || relayStale.value) return
+  const held = ui.settings?.relay_maintenance || []
+  const relay_maintenance = item.enter ? [...held, item.address] : held.filter((a) => a !== item.address)
+  const patch: Partial<Settings> = { relay_maintenance }
+  if (ui.settings?.relay_maintenance_revision)
+    patch.relay_maintenance_revision = ui.settings.relay_maintenance_revision
+  void save(
+    'settings',
+    'PATCH',
+    patch,
+    item.enter ? '中继已进入维护' : '中继已退出维护',
+    resetMaintenance
+  )
+}
+watch(() => ui.page, resetMaintenance)
+watch(relays, (rows) => {
+  if (maintenance.value && !rows.some((r) => r.address === maintenance.value?.address)) resetMaintenance()
+})
 const registrationRequired = computed(() => ui.settings?.registration_password_required)
 const registrationMode = ref<'' | 'enable' | 'change' | 'disable'>('')
 const registrationInput = ref<HTMLInputElement | null>(null)
@@ -117,7 +176,7 @@ function saveRegistration() {
 const actions: Record<string, string> = {
   'room.create': '创建房间',
   'room.update': '更新房间',
-  'room.password': '更新入房密码',
+  'room.password': '更新加入方式或密码',
   'room.delete': '删除房间',
   'room.expired': '房间到期',
   'device.update': '更新设备',
@@ -414,7 +473,9 @@ const logs = computed(() =>
           <span class="mono">{{ ui.settings.config_server }}</span>
         </div>
         <p v-if="ui.relay">
-          {{ ui.relay.pool_enabled ? '剩余 ' + ui.relay.available + ' 个预留网络名' : '未启用预留网络名池' }}
+          {{
+            ui.relay.pool_enabled ? '剩余 ' + ui.relay.available + ' 个预留网络名' : '未启用预留网络名池'
+          }}
         </p>
       </section>
       <section class="panel pad stack">
@@ -444,5 +505,92 @@ const logs = computed(() =>
         </div>
       </section>
     </div>
+    <section v-if="relays.length" class="panel pad stack relay-monitor" @keydown.esc="resetMaintenance">
+      <h2><Router />中继状态</h2>
+      <p>根据运行中设备的近期上报统计。暂无观测不代表离线。维护仅影响新房间。</p>
+      <small v-if="dirty">请先保存或重新载入默认设置，再调整维护状态。</small>
+      <small v-else-if="available <= 1">{{ errors.relay_maintenance_exhausted }}</small>
+      <div v-for="r in relays" :key="r.address" class="relay-entry" data-testid="relay-row">
+        <div class="row flow">
+          <div class="relay-name">
+            <strong>{{ r.address }}</strong>
+            <small
+              >{{ r.state === 'observed' ? '已观测' : '暂无观测'
+              }}{{ r.maintenance ? ' · 维护中' : '' }}</small
+            >
+          </div>
+          <div class="relay-numbers">
+            <span
+              >平均链路 RTT
+              {{
+                r.state === 'observed' && r.latency_ms != null ? +r.latency_ms.toFixed(2) + ' ms' : '—'
+              }}</span
+            >
+            <span>观测连接 {{ r.connections }}</span>
+            <span>房间引用 {{ r.rooms }}</span>
+          </div>
+          <button
+            class="btn"
+            data-testid="relay-maintenance"
+            :disabled="ui.busy || dirty || !!maintenance || (!r.maintenance && available <= 1)"
+            @click="changeMaintenance(r)"
+          >
+            {{ r.maintenance ? '退出维护' : '进入维护' }}
+          </button>
+        </div>
+        <div v-if="maintenance?.address === r.address" class="stack relay-confirm">
+          <p>
+            {{ maintenance.enter ? '新房间将跳过该中继。' : '新房间可再次使用该中继。' }}同一地址和端口的
+            TCP、UDP 同时生效，已有房间保持不变。
+          </p>
+          <p v-if="relayStale" class="danger" role="alert">中继设置已变更，请返回重新选择。</p>
+          <p v-else-if="ui.error && !ui.modal" class="danger" role="alert">{{ ui.error }}</p>
+          <div class="row flow">
+            <button class="btn primary" :disabled="ui.busy || relayStale" @click="saveMaintenance">
+              {{ maintenance.enter ? '确认进入维护' : '确认退出维护' }}
+            </button>
+            <button class="btn" :disabled="ui.busy" @click="resetMaintenance">取消</button>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
+
+<style scoped>
+.relay-monitor {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.relay-entry {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.relay-name {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
+.relay-name small {
+  display: block;
+  margin-top: 4px;
+}
+.relay-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.relay-entry > .row > .btn {
+  margin-left: auto;
+}
+.relay-confirm {
+  margin-top: 16px;
+}
+@media (max-width: 1060px) {
+  .relay-numbers {
+    order: 1;
+    width: 100%;
+  }
+}
+</style>

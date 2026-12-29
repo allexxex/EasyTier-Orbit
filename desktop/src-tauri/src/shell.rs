@@ -18,6 +18,8 @@ use winreg::{
     RegKey,
 };
 
+static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const MAIN: &str = "main";
 const START_ARG: &str = "--orbit-autostart";
 const START_NAME: &str = "EasyTierOrbit";
@@ -72,10 +74,10 @@ async fn import_core(window: WebviewWindow) -> Result<Option<String>, String> {
     if cfg!(feature = "installed") {
         return Err("core_installed".into());
     }
+    let guard = IMPORTING.try_lock().map_err(|_| "core_busy")?;
     let owner = window.hwnd().map_err(|_| "picker_failed")?.0 as isize;
     tauri::async_runtime::spawn_blocking(move || {
-        static PICKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = PICKING.try_lock().map_err(|_| "core_busy")?;
+        let _guard = guard;
         let Some(path) = crate::picker::pick(owner)? else {
             return Ok(None);
         };
@@ -83,6 +85,47 @@ async fn import_core(window: WebviewWindow) -> Result<Option<String>, String> {
     })
     .await
     .map_err(|_| "core_write")?
+}
+
+#[tauri::command]
+async fn download_core(window: WebviewWindow) -> Result<String, String> {
+    check_view(&window)?;
+    if cfg!(feature = "installed") {
+        return Err("core_installed".into());
+    }
+    let _guard = IMPORTING.try_lock().map_err(|_| "core_busy")?;
+    crate::download::download().await
+}
+
+#[tauri::command]
+async fn network_check(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    base: Option<String>,
+    rooms: Vec<Ipv4Addr>,
+) -> Result<crate::inspection::Report, String> {
+    check_view(&window)?;
+    crate::inspection::inspect(&session.service, base, rooms).await
+}
+
+#[tauri::command]
+async fn tray_profiles(
+    window: WebviewWindow,
+    generation: u32,
+    rows: Vec<crate::tray::Row>,
+) -> Result<(), String> {
+    check_view(&window)?;
+    crate::tray::refresh(window.app_handle(), generation, rows)
+}
+
+#[tauri::command]
+fn copy_invite(window: WebviewWindow, base: String, code: String) -> Result<(), String> {
+    check_view(&window)?;
+    let link = crate::service::invitation(&base, &code)?;
+    window
+        .clipboard()
+        .write_text(link)
+        .map_err(|_| "clipboard".into())
 }
 
 // Only this fixed HTTPS destination may be opened, never a caller-supplied URL.
@@ -329,7 +372,11 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
                 });
             }
             "quit" => app.exit(0),
-            _ => {}
+            other => {
+                if crate::tray::target(app, other) {
+                    show_main(app);
+                }
+            }
         })
         .build(app)?;
     Ok(())
@@ -352,6 +399,10 @@ pub fn run() {
             admin,
             core_status,
             import_core,
+            download_core,
+            network_check,
+            tray_profiles,
+            copy_invite,
             core_release,
             lock,
             copy_ip,

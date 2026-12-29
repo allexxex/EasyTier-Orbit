@@ -17,12 +17,13 @@ import {
   CirclePause,
   CirclePlay,
 } from '@lucide/vue'
-import { ui, open, save, copy, nameOf, getDevice } from './store'
+import { ui, open, save, copy, nameOf, getDevice, notice } from './store'
 import {
   art,
   cover,
   types,
   roomState,
+  expired,
   active,
   memberStates,
   roles,
@@ -34,6 +35,27 @@ import {
 import Portrait from './Portrait.vue'
 import Overlay from './Overlay.vue'
 const props = defineProps<{ r: Room }>()
+const inviteEntry = ref('')
+const inviteOpen = ref(false)
+const inviteURL = computed(() => {
+  const raw = inviteEntry.value.trim()
+  if (!/^https:\/\/[^/?#\\@\s%]+\/?$/i.test(raw) || /:\/?$/.test(raw) || !/^[A-Z0-9]{6}$/i.test(props.r.room_code || '')) return ''
+  try {
+    const url = new URL(raw)
+    if (url.port === '0' || url.origin.length > 1024 || url.hostname.endsWith('.') ||
+        url.origin === location.origin.replace(/\.(?=:\d+$|$)/, '')) return ''
+    return url.origin + '/invite#' + props.r.room_code
+  } catch { return '' }
+})
+async function share() {
+  if (!inviteURL.value) return
+  try {
+    await navigator.clipboard.writeText(inviteURL.value)
+    notice('已复制邀请链接，未包含密码')
+  } catch {
+    notice('请选中下方邀请链接手动复制',true)
+  }
+}
 const moving = ref(''),
   over = ref(false)
 const stats = computed(() => [
@@ -93,10 +115,24 @@ async function deleteRule(index: number) {
         </button>
       </div>
       <p>
-        {{ r.self_join ? '已启用密码加入' : '仅管理员分配' }} ·
+        {{ !r.self_join ? '仅管理员分配' : r.code_only ? '仅凭房间号加入' : '房间号和密码加入' }} ·
         {{ r.expires_at ? stamp(r.expires_at) + ' 到期' : '长期有效' }} · {{ r.members.length }} /
         {{ r.max_members }} 名成员
       </p>
+      <div v-if="r.self_join && r.room_code && r.type !== 'admin' && r.enabled && !r.deleting && !expired(r)" class="stack">
+        <div class="row">
+          <button class="btn" data-testid="invite-share" @click="inviteOpen = !inviteOpen"><Copy />邀请链接</button>
+          <small>只分享设备接入地址与房间号</small>
+        </div>
+        <template v-if="inviteOpen">
+          <input v-model="inviteEntry" aria-label="邀请使用的设备接入地址" placeholder="HTTPS 设备接入地址，不能填管理地址" autocomplete="off" />
+          <small v-if="inviteEntry && !inviteURL">请填写独立的 HTTPS 设备接入地址。</small>
+          <div v-if="inviteURL" class="row">
+            <input :value="inviteURL" readonly aria-label="邀请链接" @focus="($event.target as HTMLInputElement).select()" />
+            <button class="btn" data-testid="copy-invite" @click="share">复制链接</button>
+          </div>
+        </template>
+      </div>
       <div class="summary row flow">
         <Activity :size="18" />
         <b>配置下发</b>

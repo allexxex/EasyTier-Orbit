@@ -241,6 +241,9 @@ onBeforeUnmount(() => {
       <section v-if="details && readyTab === tab" :data-panel="tab">
         <Rooms
           v-if="tab === 'rooms'"
+            :device-origin="device"
+            :admin-origin="base"
+            @notify="emit('notify', $event)"
           :rooms="details.rooms"
           :devices="details.devices"
           :busy="busy"

@@ -32,7 +32,7 @@ const line = computed(() =>
 </script>
 
 <template>
-  <section class="trend" data-testid="health-history" aria-label="中继延迟与状态变化">
+  <section class="trend" data-testid="health-history" aria-label="链路延迟与状态变化">
     <div class="metrics">
       <span
         >最新 <b data-testid="health-latest">{{ formatLatency(current) }}</b></span
@@ -49,7 +49,7 @@ const line = computed(() =>
       viewBox="0 0 300 44"
       preserveAspectRatio="none"
       role="img"
-      :aria-label="'最近 ' + sampleLimit + ' 次观测的中继延迟，越靠右越新，缺少数据时断开'"
+      :aria-label="'最近 ' + sampleLimit + ' 次观测的链路延迟，越靠右越新，缺少数据时断开'"
     >
       <path d="M5 39H295" stroke="var(--hair)" />
       <path
@@ -71,7 +71,7 @@ const line = computed(() =>
       </circle>
     </svg>
     <div class="caption">
-      {{ points.length ? '最近 ' + samples.length + ' 次观测 · 右侧为最新' : '暂无有效中继延迟' }}
+      {{ points.length ? '最近 ' + samples.length + ' 次观测 · 右侧为最新' : '暂无有效链路延迟' }}
     </div>
     <ol aria-label="最近状态记录" data-testid="health-events">
       <li v-for="event in events.slice(0, 3)" :key="event.at">

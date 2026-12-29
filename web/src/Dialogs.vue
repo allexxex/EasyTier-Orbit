@@ -55,6 +55,7 @@ import {
 import Overlay from './Overlay.vue'
 const r = room.value,
   d = device.value
+const keepPassword = r?.self_join && !r.code_only
 const title = {
   edit: r ? '编辑房间' : '创建房间',
   assign: r ? '添加设备' : '分配房间',
@@ -77,6 +78,7 @@ const form = reactive({
   max_members: r?.max_members || 8,
   expires: localDate(r?.expires_at || null),
   join: r?.self_join || false,
+  codeOnly: !!r?.code_only,
   password: '',
   services: (r?.services || []).map((s) => ({ ...s })) as Port[],
 })
@@ -112,12 +114,26 @@ function pick(id: string) {
   chosen.value = id
   if (pickedDevice.value?.admin && role.value === 'observer') role.value = 'member'
 }
+function toggleJoin() {
+  form.join = !form.join
+  form.codeOnly = false
+  form.password = ''
+}
 function saveRoom() {
+  if (r && (r.self_join !== room.value?.self_join || r.code_only !== room.value?.code_only)) {
+    ui.error = '房间加入方式已变化，请重新打开后再编辑。'
+    return
+  }
   const admin = form.type === 'admin'
-  const password = admin ? undefined : form.join ? form.password || undefined : r?.self_join ? '' : undefined
+  const codeOnly = !admin && form.join && form.codeOnly
+  const password = admin || codeOnly ? undefined : form.join ? form.password || undefined : r?.self_join ? '' : undefined
   const len = new TextEncoder().encode(password || '').length
-  if (len && (len < 6 || len > 72)) {
-    ui.error = '房间密码需为 6 到 72 字节'
+  if (!admin && form.join && !codeOnly && !keepPassword && !password) {
+    ui.error = '请设置房间密码，或选择仅凭房间号加入。'
+    return
+  }
+  if (password && (!password.trim() || len < 6 || len > 72)) {
+    ui.error = '房间密码需为 6 到 72 字节，且不能全为空格'
     return
   }
   const services = admin ? [] : form.services
@@ -130,6 +146,7 @@ function saveRoom() {
     type: form.type,
     max_members: form.max_members,
     cover: form.cover,
+    code_only: codeOnly && !r?.code_only ? true : undefined,
     password,
     services,
     expires_at:
@@ -276,29 +293,35 @@ const results = computed(() =>
           </label>
           <template v-if="form.type !== 'admin'">
             <div class="row">
-              <span>房间号与密码自助加入</span>
+              <span>允许通过房间号加入</span>
               <span class="spacer" />
               <button
                 type="button"
                 class="toggle"
                 role="switch"
                 :aria-checked="form.join"
-                aria-label="密码加入"
-                @click="form.join = !form.join"
+                aria-label="允许通过房间号加入"
+                @click="toggleJoin"
               >
                 <i />
               </button>
             </div>
             <template v-if="form.join">
+              <select v-model="form.codeOnly" aria-label="加入方式" @change="form.password = ''">
+                <option :value="false">房间号和密码</option>
+                <option :value="true">仅凭房间号</option>
+              </select>
+              <small v-if="form.codeOnly">知道房间号的已报到设备可直接加入。请只将房间号分享给可信的人。</small>
               <input
+                v-else
                 v-model="form.password"
-                :required="!r?.self_join"
+                :required="!keepPassword"
                 type="password"
                 autocomplete="new-password"
                 aria-label="房间密码"
-                :placeholder="r?.self_join ? '留空保留原密码，输入新密码即可更换' : '房间密码，6 至 72 字节'"
+                :placeholder="keepPassword ? '留空保留原密码，输入新密码即可更换' : '房间密码，6 至 72 字节'"
               />
-              <small v-if="r?.self_join">更换密码后旧密码失效，已加入成员不受影响。</small>
+              <small v-if="keepPassword && !form.codeOnly">更换密码后旧密码失效，已加入成员不受影响。</small>
             </template>
             <small v-else>关闭后只能由管理员指派，已加入成员不受影响。</small>
             <div class="row">

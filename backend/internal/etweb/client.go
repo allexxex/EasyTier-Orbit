@@ -18,9 +18,10 @@ import (
 )
 
 type Instance struct {
-	IPv4      string   // Empty while the interface has no virtual address.
-	Peers     int      // Distinct remote virtual IPv4 addresses, or -1 if routes are unavailable.
-	LatencyMS *float64 // Lowest measured mean RTT among open links. Nil until sampled.
+	IPv4      string    // Empty while the interface has no virtual address.
+	Peers     int       // Distinct remote virtual IPv4 addresses, or -1 if routes are unavailable.
+	LatencyMS *float64  // Lowest measured mean RTT among open links. Nil until sampled.
+	Topology  *Topology `json:"-"` // Internal evidence. Never expose raw peers or tunnel addresses.
 }
 
 type Client struct {
@@ -156,10 +157,8 @@ type network struct {
 	Node    struct {
 		IP inet `json:"virtual_ipv4"`
 	} `json:"my_node_info"`
-	Routes []struct {
-		IP inet `json:"ipv4_addr"`
-	} `json:"routes"`
-	Peers json.RawMessage `json:"peers"`
+	Routes []route         `json:"routes"`
+	Peers  json.RawMessage `json:"peers"`
 }
 
 func (c *Client) instances(ctx context.Context, user int32, id string) map[string]Instance {
@@ -187,7 +186,8 @@ func (c *Client) instances(ctx context.Context, user int32, id string) map[strin
 }
 
 func (n *network) instance() Instance {
-	inst := Instance{Peers: -1, LatencyMS: lowestLatencyMS(n.Peers)}
+	topology, latency := n.observeLinks()
+	inst := Instance{Peers: -1, LatencyMS: latency, Topology: topology}
 	own := n.Node.IP.Address.Addr
 	if own != 0 {
 		var b [4]byte
@@ -204,36 +204,4 @@ func (n *network) instance() Instance {
 		inst.Peers = len(seen)
 	}
 	return inst
-}
-
-// 2.6.4 reports a rolling mean of successful ping RTTs in microseconds.
-// A direct link may terminate at a relay. Route costs and path_latency are
-// not measurements of end-to-end RTT between room members.
-func lowestLatencyMS(raw json.RawMessage) *float64 {
-	var peers []struct {
-		Conns []struct {
-			Closed *bool `json:"is_closed"`
-			Stats  struct {
-				LatencyUS uint32 `json:"latency_us"`
-			} `json:"stats"`
-		} `json:"conns"`
-	}
-	// Optional telemetry must not invalidate machine or instance status.
-	if len(raw) == 0 || json.Unmarshal(raw, &peers) != nil {
-		return nil
-	}
-	var best uint32
-	for _, p := range peers {
-		for _, c := range p.Conns {
-			us := c.Stats.LatencyUS
-			if c.Closed != nil && !*c.Closed && us > 0 && (best == 0 || us < best) {
-				best = us
-			}
-		}
-	}
-	if best == 0 {
-		return nil
-	}
-	ms := float64(best) / 1000
-	return &ms
 }

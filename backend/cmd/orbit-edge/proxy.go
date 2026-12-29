@@ -48,7 +48,9 @@ func allowedHTTP(r *http.Request, admin bool) bool {
 	}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		return p == "/api/my-rooms"
+		// Invitation codes live in the browser fragment. Never forward a
+		// query containing a room number, password or other credentials.
+		return p == "/api/my-rooms" || (p == "/invite" && r.URL.RawQuery == "" && !r.URL.ForceQuery)
 	case http.MethodPost:
 		return p == "/api/register" || p == "/api/join"
 	case http.MethodPut:

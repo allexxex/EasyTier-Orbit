@@ -81,7 +81,7 @@ function leave(e: DragEvent) {
         <button
           v-if="r.room_code"
           class="code"
-          :title="r.self_join ? '复制房间号' : '已关闭自助加入，点击复制房间号'"
+          :title="!r.self_join ? '已关闭自助加入，点击复制房间号' : r.code_only ? '仅凭房间号加入，点击复制' : '复制房间号'"
           @click.stop="copy(r.room_code)"
         >
           <Hash />
