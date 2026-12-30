@@ -45,7 +45,7 @@ def refresh(tag, output, channel):
     # Only versioned download and source references move. Migration guidance
     # contains intentional references to specific previous versions.
     for line in readme.splitlines():
-        if "/releases/download/" in line or "/blob/v" in line or "/tree/v" in line or "/releases/tag/v" in line or line.startswith("当前公开"):
+        if line.startswith("bash /root/install-orbit.sh --archive") or "/releases/download/" in line or "/blob/v" in line or "/tree/v" in line or "/releases/tag/v" in line or line.startswith("当前公开"):
             updated = re.sub(r'(?<!\d)0\.11\.\d+',tag[1:],line)
             if channel == "stable":
                 updated = updated.replace("当前公开测试版","当前正式版")

@@ -47,6 +47,7 @@ jobs:
           python3 -IB -m unittest discover -s deploy/tests
           python3 -IB deploy/pack.py
           node --test release/test-signing.mjs
+          python3 -IB release/test-publication.py
           cd "deploy/dist/$(cat deploy/VERSION)"
           sha256sum -c SHA256SUMS
           bash -n orbit-hub.run

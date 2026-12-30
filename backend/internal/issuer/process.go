@@ -86,7 +86,9 @@ func command(cmd *exec.Cmd, dir string) {
 	childOptions(cmd)
 }
 
-var compatibleRuntime = regexp.MustCompile("^2\\.(?:6\\.4(?:-[a-zA-Z0-9._-]+)?|7\\.(?:[2-9]|[1-9][0-9]{1,2}))$")
+// The official Linux binaries append git describe and an eight-digit UTC
+// commit date. The release catalog separately filters prerelease downloads.
+var compatibleRuntime = regexp.MustCompile(`^2\.(?:6\.4(?:-[a-zA-Z0-9._-]+)?|7\.(?:[2-9]|[1-9][0-9]{1,2})(?:-[a-zA-Z0-9._-]+-[0-9]{8}~?)?)$`)
 
 func runtimeVersion(output, name string) (string, error) {
 	version, ok := strings.CutPrefix(strings.TrimSpace(output), name+" ")
