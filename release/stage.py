@@ -10,9 +10,19 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT/"deploy/VERSION").read_text().strip()
-SOURCE = "EasyTier-2a1d058-source.tar.gz"
+# The 0.11.8 updater accepts one fixed in-ZIP path. The public source
+# attachment follows the actual upstream commit, not this compatibility name.
+SLOT = "EasyTier-2a1d058-source.tar.gz"
+SOURCE = SLOT
 SOURCE_HASH = "10908a8a5095a19ef47f252a1aed036a252c7632422c4c7a49dbb96882ffaea6"
 NOTICES = "THIRD-PARTY-NOTICES.zip"
+LOCK = ROOT / "release/windows-bundle.json"
+if LOCK.exists():
+    pins = json.loads(LOCK.read_text(encoding="utf8"))
+    if not re.fullmatch("[a-f0-9]{40}", pins["commit"]) or not re.fullmatch("[a-f0-9]{64}", pins["source_sha256"]):
+        raise ValueError("invalid source pins")
+    SOURCE = "EasyTier-" + pins["commit"][:7] + "-source.tar.gz"
+    SOURCE_HASH = pins["source_sha256"]
 
 
 def check(ok, reason):
@@ -61,7 +71,10 @@ def prepare(tag, linux, windows, dest):
           "relay installer differs from update package")
     with ZipFile(assets[portable]) as bundle:
         check(len(bundle.namelist()) == 17 and len(set(bundle.namelist())) == 17, "unexpected ZIP layout")
-        source = bundle.read("EasyTier-Orbit/notices/"+SOURCE)
+        source = bundle.read("EasyTier-Orbit/notices/"+SLOT)
+        if LOCK.exists():
+            check(sha256(bundle.read("EasyTier-Orbit/bundled-core/easytier-core.exe")).hexdigest()
+                  == pins["core_sha256"], "unexpected bundled Windows core")
         notices = bundle.read("EasyTier-Orbit/notices/"+NOTICES)
     check(sha256(source).hexdigest() == SOURCE_HASH, "unexpected upstream source")
     check(notices == (ROOT/"release/materials"/VERSION/NOTICES).read_bytes(), "notices mismatch")

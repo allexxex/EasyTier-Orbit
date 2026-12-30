@@ -94,7 +94,7 @@ Orbit 是独立项目，使用原版 [EasyTier](https://github.com/EasyTier/Easy
 
 ## 构建
 
-GitHub Actions 在 Windows x64 上构建便携 ZIP 和[轻量安装包](desktop/installer/README.md)，生成 SHA-256 清单，在 Linux 上构建 Web 和 Go 后端、执行测试。工作流只构建和验证产物。公开附件由维护者单独整理，详见[发布说明](release/PUBLISH.md)。见[工作流](.github/workflows/build.yml)。
+GitHub Actions 在 Windows x64 上构建便携 ZIP 和[轻量安装包](desktop/installer/README.md)，生成 SHA-256 清单，在 Linux 上构建 Web 和 Go 后端、执行测试。工作流每小时检查 EasyTier 官方稳定版。通过兼容性检查的版本会生成 Orbit 候选包，等待所有者审批后签名并发布。详见[发布说明](release/PUBLISH.md)和[构建工作流](.github/workflows/build.yml)。
 
 本地构建使用 Node.js 24、pnpm 12.28.0、Rust stable MSVC x64、Windows 构建工具和 PowerShell 7。以下命令从仓库根目录运行。
 

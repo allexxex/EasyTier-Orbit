@@ -6,6 +6,15 @@ $root=Split-Path -Parent $PSScriptRoot
 if(Test-Path -LiteralPath $Destination){throw 'Choose a fresh bundle staging directory'}
 $base=New-Item -ItemType Directory -Path $Destination
 $base=$base.FullName
+$release=Join-Path (Split-Path -Parent $root) 'release'
+if (Test-Path -LiteralPath (Join-Path $release 'windows-bundle.json')) {
+    # Only generated stable candidates have a lock. A bad lock or download must
+    # fail the build, never fall back to the older development core.
+    & python -IB (Join-Path $release 'windows_bundle.py') $base
+    if ($LASTEXITCODE -ne 0) { throw 'Official Windows bundle failed validation' }
+    Write-Output (Join-Path $base 'bundle')
+    return
+}
 $zip=Join-Path $base 'official.zip'
 # The upstream nightly asset expired. The immutable 0.11.6 portable
 # distribution carries the same two upstream files and corresponding source.

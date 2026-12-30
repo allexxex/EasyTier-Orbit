@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stage import SOURCE, LOCK
 
 REPO = "allexxex/EasyTier-Orbit"
 API = "repos/" + REPO
@@ -51,7 +53,10 @@ def refresh(tag, output, channel):
                 updated = updated.replace("当前公开测试版","当前正式版")
             readme = readme.replace(line, updated)
     check(f"/releases/download/{tag}/" in readme and "## 一键部署" in readme, "invalid README")
+    readme = re.sub(r'EasyTier-[a-f0-9]{7}-source\.tar\.gz', SOURCE, readme)
     files["README.md"]=readme
+    if LOCK.exists():
+        files["release/windows-bundle.json"] = LOCK.read_text(encoding="utf8")
     files["docs/INSTALL.zh-CN.md"]=Path("docs/INSTALL.zh-CN.md").read_text(encoding="utf8").replace("0.11.6",tag[1:]).replace("0.11.8",tag[1:])
     files[f"release/{tag}.md"]=Path(f"release/{tag}.md").read_text(encoding="utf8")
     for name in ("PUBLISH.md","prepare-public.mjs"):
@@ -66,6 +71,24 @@ def refresh(tag, output, channel):
     print("Updated public installation scripts and README",commit["sha"])
 
 
+def advance_candidate(tag, sha):
+    # Keep the dev branch unchanged until publication. Never overwrite a
+    # contributor's concurrent work or merge a rejected/failed candidate.
+    path = Path("release/upstream.json")
+    if not path.is_file():
+        return
+    plan = json.loads(path.read_text(encoding="utf8"))
+    if tag != "v" + plan["orbit"]:
+        return
+    current = api("/git/ref/heads/dev/0.11")["object"]["sha"]
+    if current == sha:
+        return
+    if current != plan["base"] or [p["sha"] for p in api("/git/commits/"+sha)["parents"]] != [current]:
+        print("::warning::The development branch has moved. Reconcile the published tag before another automatic release.")
+        return
+    api("/git/refs/heads/dev/0.11","PATCH",dict(sha=sha,force=False))
+
+
 def main(tag, output):
     check(os.environ.get("GITHUB_REPOSITORY")==REPO and os.environ.get("GITHUB_REF")=="refs/tags/"+tag
           and re.fullmatch(r"v0\.11\.(?:0|[1-9][0-9]{0,2})",tag), "invalid release context")
@@ -76,7 +99,7 @@ def main(tag, output):
     version=tag[1:]
     names={f"EasyTier-Orbit-{version}-Lite-Setup-x64.exe",f"EasyTier-Orbit-{version}-win-x64.zip",
            f"et-orbit-{version}-linux-amd64.tar.gz",f"et-orbit-node-{version}-linux-amd64.tar.gz",
-           "THIRD-PARTY-NOTICES.zip","EasyTier-2a1d058-source.tar.gz","hub-update.json",
+           "THIRD-PARTY-NOTICES.zip",SOURCE,"hub-update.json",
            "relay-update.json","windows-update.json","SHA256SUMS"}
     files={p.name:p for p in (output/"public").iterdir()}
     check(set(files)==names,"unexpected public contents")
@@ -113,6 +136,7 @@ def main(tag, output):
     check(not public["draft"] and not audit(public),"public release verification failed")
     print("Published",public["html_url"])
     refresh(tag,output,channel)
+    advance_candidate(tag, sha)
 
 
 if __name__=="__main__":

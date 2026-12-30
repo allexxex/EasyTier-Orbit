@@ -65,10 +65,11 @@ var (
 )
 
 type Manager struct {
-	opts   Options
-	mu     sync.Mutex
-	rooms  map[string]*room
-	closed bool
+	opts         Options
+	mu           sync.Mutex
+	rooms        map[string]*room
+	closed       bool
+	omitDefaults bool // The verified 2.7.x CLI omits protobuf default fields.
 }
 type room struct {
 	// A channel makes the per-room lock cancellation-aware during slow starts.
@@ -142,7 +143,7 @@ func New(o Options) (*Manager, error) {
 		}
 		runtime = version
 	}
-	return &Manager{opts: o, rooms: make(map[string]*room)}, nil
+	return &Manager{opts: o, rooms: make(map[string]*room), omitDefaults: strings.HasPrefix(runtime, "2.7.")}, nil
 }
 
 // Stop waits for the current operation to cancel before allowing the same
@@ -324,6 +325,22 @@ func (m *Manager) Issue(ctx context.Context, n Network, id string, groups []stri
 	return secret, err
 }
 
+// Empty 2.7.x objects encode a false revoke result or an empty list. Neither
+// is sufficient on its own: Revoke also verifies the persisted records.
+func (m *Manager) credentialReply(fields map[string]json.RawMessage, key string, dst any) error {
+	if fields == nil {
+		return errCredential
+	}
+	if len(fields) == 0 && m.omitDefaults {
+		return nil
+	}
+	value, ok := fields[key]
+	if !ok || len(fields) != 1 || string(value) == "null" || json.Unmarshal(value, dst) != nil {
+		return errCredential
+	}
+	return nil
+}
+
 // Revoke confirms local removal even if the shared relay is offline.
 // Propagation and removal from remote peer tables are asynchronous.
 func (m *Manager) Revoke(ctx context.Context, n Network, id string) error {
@@ -331,29 +348,27 @@ func (m *Manager) Revoke(ctx context.Context, n Network, id string) error {
 		return errInvalid
 	}
 	return m.with(ctx, n, false, func(ctx context.Context, p *process) error {
-		var reply struct {
-			Success *bool `json:"success"`
-		}
+		var reply map[string]json.RawMessage
 		if err := p.call(ctx, &reply, "credential", "revoke", id); err != nil {
 			return err
 		}
 		// A second revoke returns success=false. Check the postconditions instead.
-		if reply.Success == nil {
-			return errCredential
+		var success bool
+		if err := m.credentialReply(reply, "success", &success); err != nil {
+			return err
 		}
-		var list struct {
-			Credentials []struct {
-				ID string `json:"credential_id"`
-			} `json:"credentials"`
-		}
+		var list map[string]json.RawMessage
 		if err := p.call(ctx, &list, "credential", "list"); err != nil {
 			return err
 		}
-		if list.Credentials == nil {
-			return errCredential
+		var items []struct {
+			ID string `json:"credential_id"`
 		}
-		for _, item := range list.Credentials {
-			if item.ID == id {
+		if err := m.credentialReply(list, "credentials", &items); err != nil {
+			return err
+		}
+		for _, item := range items {
+			if !uuid.MatchString(item.ID) || strings.EqualFold(item.ID, id) {
 				return errCredential
 			}
 		}

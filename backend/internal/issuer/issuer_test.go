@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -107,7 +108,46 @@ func randomSecret(t *testing.T) string {
 	return hex.EncodeToString(b)
 }
 
-// ETROOMS_TEST_BIN must point to an independently verified v2.6.4 release.
+func TestCredentialDefaultReplies(t *testing.T) {
+	for _, tc := range []struct {
+		raw, key        string
+		legacy, current bool
+	}{
+		{`{"success":true}`, "success", true, true},
+		{`{"success":false}`, "success", true, true},
+		{`{"credentials":[]}`, "credentials", true, true},
+		{`{}`, "success", false, true},
+		{`{}`, "credentials", false, true},
+		{`null`, "success", false, false},
+		{`{"success":null}`, "success", false, false},
+		{`{"success":"false"}`, "success", false, false},
+		{`{"credentials":null}`, "credentials", false, false},
+		{`{"credentials":{}}`, "credentials", false, false},
+		{`{"error":"unknown"}`, "credentials", false, false},
+		{`{"success":true,"error":true}`, "success", false, false},
+	} {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(tc.raw), &fields); err != nil {
+			t.Fatal(err)
+		}
+		for _, omit := range []bool{false, true} {
+			m := Manager{omitDefaults: omit}
+			var dst any = new(bool)
+			if tc.key == "credentials" {
+				dst = new([]struct{})
+			}
+			want := tc.legacy
+			if omit {
+				want = tc.current
+			}
+			if ok := m.credentialReply(fields, tc.key, dst) == nil; ok != want {
+				t.Errorf("%s %s omitDefaults=%v: accepted=%v", tc.key, tc.raw, omit, ok)
+			}
+		}
+	}
+}
+
+// ETROOMS_TEST_BIN must point to an independently verified compatible release.
 // Never starts any service, external listener, or TUN device.
 func TestLoopback(t *testing.T) {
 	bin := os.Getenv("ETROOMS_TEST_BIN")

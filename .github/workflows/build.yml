@@ -48,6 +48,10 @@ jobs:
           python3 -IB deploy/pack.py
           node --test release/test-signing.mjs
           python3 -IB release/test-publication.py
+          python3 -IB release/test-orbit-version.py
+          python3 -IB release/test-windows-bundle.py
+          python3 -IB release/test-upstream-linux.py
+          python3 -IB release/test-track-upstream.py
           cd "deploy/dist/$(cat deploy/VERSION)"
           sha256sum -c SHA256SUMS
           bash -n orbit-hub.run
@@ -138,7 +142,7 @@ jobs:
   review:
     name: Verify release payloads before approval
     needs: [server, portable]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v0.11.') && github.repository == 'allexxex/EasyTier-Orbit'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v0.11.') && github.repository == 'allexxex/EasyTier-Orbit'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -147,6 +151,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Verify pinned official release before requesting approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB release/track_upstream.py verify
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: orbit-windows-x64
@@ -187,12 +196,17 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: verified-candidate
           path: candidate
       - name: Recheck approved bytes
         run: cd candidate && sha256sum --strict -c SHA256SUMS
+      - name: Reconfirm the upstream release after human approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB release/track_upstream.py verify
       - name: Sign locally on ephemeral runner
         env:
           ORBIT_RELEASE_KEY: ${{ secrets.ORBIT_RELEASE_KEY }}

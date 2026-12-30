@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import publish as release
-from stage import VERSION
+from stage import VERSION, SOURCE
 
 class Publication(unittest.TestCase):
     def setUp(self):
@@ -20,9 +20,12 @@ class Publication(unittest.TestCase):
         (self.root/'scripts/install-orbit.sh').write_bytes(f'VERSION = "{VERSION}"\n'.encode())
         (self.root/'scripts/install-relay.sh').write_bytes(b'fixture')
         self.refs=[]
+        advance = patch.object(release, "advance_candidate")
+        advance.start()
+        self.addCleanup(advance.stop)
         for n in [f"EasyTier-Orbit-{VERSION}-Lite-Setup-x64.exe",f"EasyTier-Orbit-{VERSION}-win-x64.zip",
                   f"et-orbit-{VERSION}-linux-amd64.tar.gz",f"et-orbit-node-{VERSION}-linux-amd64.tar.gz",
-                  "THIRD-PARTY-NOTICES.zip","EasyTier-2a1d058-source.tar.gz","hub-update.json",
+                  "THIRD-PARTY-NOTICES.zip",SOURCE,"hub-update.json",
                   "relay-update.json","windows-update.json","SHA256SUMS"]:
             (self.public/n).write_bytes(n.encode())
         for obj in [patch.dict(os.environ,GITHUB_REPOSITORY=release.REPO,GITHUB_REF='refs/tags/'+self.tag,GITHUB_SHA=self.sha),
