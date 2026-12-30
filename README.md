@@ -1,60 +1,85 @@
 # EasyTier Orbit
 
-[![Build and pre-release](https://github.com/allexxex/EasyTier-Orbit/actions/workflows/build.yml/badge.svg)](https://github.com/allexxex/EasyTier-Orbit/actions/workflows/build.yml)
-[![Windows x64](https://img.shields.io/badge/Windows-x64-2463eb)](https://github.com/allexxex/EasyTier-Orbit/releases)
+用房间号组建虚拟局域网。玩家在 Windows 客户端加入房间，管理员在 Web 面板里管理设备、分配虚拟 IP、设置访问规则和中继。
 
-EasyTier Orbit 是一个独立开发的虚拟局域网客户端和房间管理服务。客户端调用原版 [EasyTier](https://github.com/EasyTier/EasyTier) 内核。管理员可以按房间分配成员、虚拟地址和访问权限，玩家只需连接服务器、完成报到，再加入房间。
+**[下载 Windows 安装版](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/EasyTier-Orbit-0.11.6-Lite-Setup-x64.exe)** · [便携版 ZIP](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/EasyTier-Orbit-0.11.6-win-x64.zip) · [一键部署](#一键部署) · [版本说明](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.11.6) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)
 
-**[下载 Windows 预发布版](https://github.com/allexxex/EasyTier-Orbit/releases) · [便携版使用说明](desktop/README.md) · [服务端部署](deploy/README.md) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)**
+当前公开测试版为 **v0.11.6**。Windows x64 客户端已内置 EasyTier 内核与 Wintun，安装包暂未签名。[下载校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/SHA256SUMS)
 
-## 快速开始
+## 加入房间
 
-1. 在 Releases 页面下载同一版本的 `EasyTier-Orbit-0.8.0-win-x64.zip` 和 `SHA256SUMS`。先核对校验值，再完整解压。Windows 需要 WebView2 和 Visual C++ x64 运行库。
-2. 仅管理服务器时，直接打开 `easytier-orbit.exe` 并添加管理地址。要加入虚拟局域网，请先按[内核导入说明](desktop/README.md)导入原版 EasyTier 2.7.2 Windows x86_64 文件。
-3. 向管理员取得 Orbit 设备接入地址。首次使用不预填服务器。服务器可以要求报到密码，报到成功后才显示用房间号加入的入口。
-4. 输入房间号与可选的房间密码，或等待管理员分配。看到虚拟 IP 后即可测试连接。不同服务器的报到和管理身份分别保存。
+1. 安装客户端或完整解压便携版。启动时允许管理员权限，以便创建虚拟网卡。
+2. 添加服务器，填写管理员提供的**设备接入地址**。支持域名或 `IP:外部端口`。首次使用自签证书时，向管理员核对完整的 SHA-256 指纹。
+3. 按提示报到，再输入房间号和可选的房间密码。房间显示已连接后，使用对方的虚拟 IP 联机。
 
-```powershell
-Get-FileHash .\EasyTier-Orbit-0.8.0-win-x64.zip -Algorithm SHA256
-Get-Content .\SHA256SUMS
+## 一键部署
+
+适用于 **Debian 13 x86_64**，需要 systemd、Python 3.11+、curl 和系统 CA 证书。使用 root 登录。命令从 GitHub Raw 下载脚本，下载成功后启动交互向导。输入 `INSTALL` 确认安装，在确认步骤直接回车可取消。
+
+### 1. 安装主控
+
+每套网络只需部署一次主控，Web 管理面板已包含在内。
+
+```bash
+curl -fsSL --retry 3 https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-orbit.sh -o /root/install-orbit.sh && bash /root/install-orbit.sh
 ```
 
-## 客户端与服务端
+按提示选择管理端口和设备接入端口。看到 `PASS ready` 后，在可信终端查看初始密码。
 
-| 组件 | 用途 |
-| --- | --- |
-| [Windows 客户端](desktop/) | 同时管理多台服务器、切换房间、查看成员、网络诊断、访问原生管理入口 |
-| [Web 管理端](web/) | 管理设备、房间、成员、访问规则和中继设置 |
-| [Go 后端](backend/) | 提供独立的设备接入和管理 API，处理报到、房间成员关系和配置下发 |
-| [Linux 部署工具](deploy/) | 搭建控制端与中继节点。服务端包版本为 0.6.0，使用 EasyTier 2.6.4 配套工具 |
-
-设备接入地址、管理地址与中继地址各有用途。Orbit 需要配套后端，不能将原版配置链接或中继地址直接当作设备接入地址。新部署请先用独立测试环境，并选择与现有局域网不重叠的虚拟网段。
-
-## 构建
-
-GitHub Actions 在 Windows x64 上构建便携 ZIP 并生成 SHA-256 清单，在 Linux 上构建 Web 和 Go 后端、执行测试。普通提交和拉取请求只做检查，匹配桌面版本的版本标签通过检查后才生成预发布。见[工作流](.github/workflows/build.yml)。
-
-本地构建使用 Node.js 24、pnpm 12.28.0、Rust stable MSVC x64、Windows 构建工具和 PowerShell 7。以下命令从仓库根目录运行。
-
-```powershell
-pnpm --dir desktop install --frozen-lockfile
-cargo fetch --manifest-path desktop/src-tauri/Cargo.toml --locked
-./desktop/scripts/build.ps1
-./desktop/tests/package.ps1 -ArchiveOnly
+```bash
+cat /etc/et-orbit/first-login.json
 ```
 
-服务端需要 Go 1.26。先构建 Web，再编译带静态资源的 Go 程序。
+用浏览器打开 `https://服务器地址:管理外部端口`，核对证书指纹。使用 `admin` 登录后修改初始密码。`registration` 用于设备报到。请勿公开此文件。
 
-```sh
-pnpm --dir web install --frozen-lockfile
-pnpm --dir web run build
-cd backend
-go test -mod=readonly ./...
-go build -mod=readonly ./cmd/...
+### 2. 安装独立中继
+
+先在管理面板添加中继，填写玩家能访问的地址，下载该节点的配置文件或生成一次性接入码。然后在**每台中继服务器**上执行以下命令。中继也可以和主控部署在同一台服务器。
+
+```bash
+curl -fsSL --retry 3 https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-relay.sh -o /root/install-relay.sh && bash /root/install-relay.sh
 ```
 
-## 测试范围与使用边界
+按向导选择导入配置文件或使用接入码。确认中继可用后，在面板创建房间，把设备接入地址和房间号发给玩家。
 
-v0.8.0 预发布提供未签名便携版。压缩包不含内核和驱动，也不包含 Windows 后台服务、自动安装或在线更新。请先在独立环境验证。隔离虚拟机中的安装版测试结果不能代替便携版的实际网络验收。跨公网长期稳定性及多中继故障切换仍需进一步测试。
+### 3. 配置端口
 
-这是独立项目，未获得 EasyTier 官方背书。当前仓库尚未选定项目许可证。第三方声明与依赖版本见[材料目录](release/materials/0.8.0/)。反馈时请隐去服务器地址、密码、令牌、房间号和设备标识。
+| 用途 | 默认内部端口 | 协议 | 使用者 |
+| --- | --- | --- | --- |
+| Web 管理面板 | 11211 | TCP | 管理员 |
+| 设备报到与配置下发 | 22020 | TCP | Windows 客户端 |
+| 游戏中继 | 21010 | TCP 和 UDP | 每个中继节点 |
+
+以安装向导实际显示的端口为准。已有原版 EasyTier Web 时，向导可能建议 18080 和 18081。使用端口映射时，客户端填写外部端口，中继的 TCP 和 UDP 使用相同的外部端口。仅自己管理时，可用 SSH 隧道访问面板。
+
+<details>
+<summary>查看状态与排查下载问题</summary>
+
+```bash
+bash /root/install-orbit.sh --status
+bash /root/install-relay.sh --status
+```
+
+在对应服务器执行各自的命令。主控脚本会从固定版本的 Release 下载 Linux 归档，核对大小和 SHA-256 后再运行。只验证下载可执行 `bash /root/install-orbit.sh --verify-only`。若服务器无法访问 GitHub，可在另一台电脑下载[主控脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-orbit.sh)、[主控归档](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/et-orbit-0.11.6-linux-amd64.tar.gz)或[中继脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-relay.sh)，再用二进制模式上传到服务器。
+
+```bash
+bash /root/install-orbit.sh --archive /root/et-orbit-0.11.6-linux-amd64.tar.gz
+```
+
+离线安装还需准备原版 EasyTier 组件，详见[部署手册](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/deploy/INSTALL.zh-CN.md)。手册中提到的安装脚本请从上面的 Raw 链接获取。
+
+</details>
+
+## 已有主控升级
+
+**从 v0.11.5 升至 v0.11.6 需要手动升级一次**，以安装面板更新所需的本机服务。初装向导遇到已安装的主控只会检查状态。独立中继无需随此次主控升级。
+
+1. 在维护窗口备份数据库和配置。下载 [Linux 主控升级包](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/et-orbit-0.11.6-linux-amd64.tar.gz) 和 [SHA256SUMS](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/SHA256SUMS)。
+2. 校验归档并解压，在解压目录执行 `python3 -IB orbitctl.py upgrade --apply`。保留备份路径，确认设备恢复连接。
+3. 后续兼容版本可由服务器所有者在「全局设置」检查和应用签名更新。自动更新默认关闭。
+
+## 文档与源码
+
+[Windows 使用说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/desktop/README.md) · [Linux 部署](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/deploy/INSTALL.zh-CN.md) · [升级、备份与回退](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/deploy/README.md) · [v0.11.6 源码](https://github.com/allexxex/EasyTier-Orbit/tree/v0.11.6) · [开发分支](https://github.com/allexxex/EasyTier-Orbit/tree/dev/0.11) · [历史版本](https://github.com/allexxex/EasyTier-Orbit/releases)
+
+Orbit 是独立项目，使用原版 [EasyTier](https://github.com/EasyTier/EasyTier) 内核。[上游对应源码](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/EasyTier-2a1d058-source.tar.gz)和[第三方许可](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/THIRD-PARTY-NOTICES.zip)随版本提供。反馈问题前，请隐去服务器地址、房间号、设备标识和凭据。
