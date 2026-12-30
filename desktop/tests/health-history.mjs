@@ -61,4 +61,22 @@ a.data = snapshot(12)
 await nextTick()
 assert.deepEqual(row(a).samples, [12])
 assert.equal(row(a).events.length, 1)
+for (const state of ['network_conflict', 'network_unverified']) {
+  const data = snapshot(12, 4)
+  Object.assign(data.rooms[1], {
+    status: state, conflict_reason: 'ip', conflict_adapter: 'private-vpn', virtual_ip: '10.63.3.1',
+  })
+  a.data = data
+  await nextTick()
+  assert.equal(row(a).state, state)
+  assert.equal(row(a).latency_ms, null)
+  assert.doesNotMatch(diagnostics.report(), /private-vpn|conflict_reason|10\.63\.3/)
+  a.data.rooms[1].enabled = false
+  await nextTick()
+  assert.equal(row(a).state, 'connected')
+  a.data.rooms[1].legacy_paused = true
+  await nextTick()
+  assert.equal(row(a).state, state)
+}
+console.log('[Orbit] PASS network_protection_history_redaction_and_user_disabled_rooms')
 console.log('[Orbit] PASS bounded_snapshot_history_gaps_and_server_isolation')

@@ -25,12 +25,10 @@ def options(argv):
     p.add_argument("--admin-port", type=int, help="管理面板 HTTPS 监听端口")
     p.add_argument("--device-port", type=int, help="报到与下发 HTTPS/WSS 监听端口")
     p.add_argument("--offline", action="store_true", help="只使用已有组件或原版 ZIP")
-    p.add_argument("--auto-update", action="store_true", help="首次安装完成后启用签名稳定版自动更新")
     p.add_argument("--upstream", type=Path, help="原版 Linux x86_64 2.6.4 ZIP 或解压目录的绝对路径")
     a = p.parse_args(argv)
     require(not a.status or (a.admin_port is None and a.device_port is None and not a.upstream
-                             and not a.offline and not a.auto_update), "status_only")
-    require(not a.auto_update or a.apply,"auto_update_requires_apply")
+                             and not a.offline), "status_only")
     return a
 
 
@@ -119,11 +117,8 @@ def setup(a, before):
         require(all(n is None or str(n) == p.conf[role+"_listen"].split(":")[-1]
                     for n,role in ((a.admin_port,"admin"),(a.device_port,"device"))),
                 "installed_ports_differ")
-        current=ctl.verify_site(p)
+        ctl.verify_site(p)
         ctl.probe(p)
-        if a.auto_update:
-            import hub_update
-            hub_update.configure(p,current,True)
         print("[Orbit] PASS status" if a.status else "[Orbit] PASS already_installed_no_changes")
         describe(p)
         ready(p)
@@ -157,9 +152,6 @@ def setup(a, before):
     cert,key = bootstrap(ctl.SRC)
     require(ctl.old()==before,"original_service_state_changed")
     ctl.install(p,items,cert,key)
-    if a.auto_update:
-        import hub_update
-        hub_update.configure(p,ctl.verify_site(p),True)
     ctl.verify_site(p)
     ctl.probe(p)
     ready(p)

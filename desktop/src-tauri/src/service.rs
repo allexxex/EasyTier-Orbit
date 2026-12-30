@@ -2,6 +2,7 @@
 //! independently runs the rooms assigned by that server.
 mod admin;
 mod certificate;
+mod guard;
 pub(crate) mod host;
 mod http;
 mod identity;
@@ -21,6 +22,7 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
 pub struct Service {
+    networks: guard::Reservations,
     migration: Arc<tokio::sync::RwLock<()>>,
     client: OnceLock<Result<reqwest::Client>>,
     devices: Mutex<Devices>,
@@ -118,6 +120,7 @@ enum Status {
 
 #[derive(Default)]
 struct Local {
+    checked: guard::Checked,
     engine: Engine,
     profile: Option<host::Profile>,
     status: Status,
@@ -125,6 +128,7 @@ struct Local {
 
 impl Local {
     fn disconnect(&mut self) {
+        self.checked = guard::Checked::default();
         self.status = Status::Offline;
         self.profile = None;
         self.engine.stop();
@@ -415,6 +419,7 @@ impl Service {
             return Err("unauthorized".into());
         }
         if reply.status == 403 {
+            local.checked = guard::Checked::default();
             local.engine.stop();
             local.profile = None;
             host::route(base, None)?;
@@ -423,14 +428,33 @@ impl Service {
                 json!({"hostname":name,"device_id":id.device_id,"status":"blocked","rooms":[]}),
             );
         }
-        #[allow(unused_mut)]
-        let mut data = view::snapshot(reply.device_result()?, &id.device_id, &name)?;
+        let body = reply.device_result()?;
+        let guarded = body
+            .get("network_guard")
+            .map(|v| v.as_bool().ok_or("invalid_response"))
+            .transpose()?;
+        let mut data = view::snapshot(body, &id.device_id, &name)?;
+        // Finish the device-scoped configuration update before starting either
+        // the desktop job or the optional Windows service.
+        let snapshot = guard::read_local().await;
+        let scoped = self
+            .networks
+            .check_desktop(
+                &mut local.checked,
+                &connection,
+                &id,
+                guarded,
+                &mut data,
+                snapshot.as_ref(),
+            )
+            .await?;
         let mut profile = host::Profile::new(
             id.device_id,
             id.config_server,
             local.profile.as_ref(),
             connection.pin,
         )?;
+        profile.guard = scoped;
         if host::route(base, Some(&mut profile))? {
             local.engine.release();
         } else {
@@ -438,8 +462,6 @@ impl Service {
         }
         local.profile = Some(profile);
         local.status = Status::Online;
-        #[cfg(not(test))]
-        crate::inspection::verify_room_interfaces(&mut data);
         if denied {
             Err("forbidden".into())
         } else {

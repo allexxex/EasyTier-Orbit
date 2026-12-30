@@ -27,7 +27,7 @@ export function serverCertificate(base: string, action: CertificateAction, finge
 const relayAddresses = (peers: string[]) => [
   ...new Set(peers.map((v) => new URL(v).host.toLowerCase())),
 ]
-const simulated: UpdateStatus = { configured: true, version: null, ready: false, bytes: 0 }
+const simulated: UpdateStatus = { configured: true, github: true, version: null, ready: false, bytes: 0 }
 export async function update(action: UpdateAction) {
   await new Promise((resolve) => setTimeout(resolve, 100))
   if (action === 'check') Object.assign(simulated, { version: '0.8.1', bytes: 47200000 })

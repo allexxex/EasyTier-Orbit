@@ -57,7 +57,7 @@ func (s *Service) validate(w http.ResponseWriter, req *http.Request) error {
 	configs := []object{}
 	for _, k := range slices.Sorted(maps.Keys(st.Members)) {
 		m := st.Members[k]
-		if m.DeviceID != d.ID || !st.ready(m, now) {
+		if m.DeviceID != d.ID || !st.ready(m, now) || !d.allowsNetwork(m) {
 			continue
 		}
 		r := st.Rooms[m.RoomID]
@@ -106,14 +106,15 @@ type deviceView struct {
 }
 type myRoom struct {
 	memberView
-	Name          string         `json:"name"`
-	Kind          string         `json:"type"`
-	Cover         string         `json:"cover"`
-	Expires       *time.Time     `json:"expires_at"`
-	RoomEnabled   bool           `json:"room_enabled"`
-	OnlineMembers int            `json:"online_members"`
-	ConfigVersion uint64         `json:"config_version"`
-	Members       []rosterMember `json:"members,omitempty"`
+	NetworkAllowed bool           `json:"network_allowed"`
+	Name           string         `json:"name"`
+	Kind           string         `json:"type"`
+	Cover          string         `json:"cover"`
+	Expires        *time.Time     `json:"expires_at"`
+	RoomEnabled    bool           `json:"room_enabled"`
+	OnlineMembers  int            `json:"online_members"`
+	ConfigVersion  uint64         `json:"config_version"`
+	Members        []rosterMember `json:"members,omitempty"`
 }
 
 // Explicit projection: never embed the administrator's memberView, device
@@ -182,6 +183,8 @@ func (s *Service) memberView(m member, now time.Time) memberView {
 		v.Status = "disabled"
 	case m.Stopping:
 		v.Status = "stopping"
+	case !s.st.Devices[m.DeviceID].allowsNetwork(m):
+		v.Status = "network_pending"
 	case !s.st.ready(m, now):
 		v.Status = "issuing"
 	case now.Sub(s.lastPoll) > 10*time.Second:
@@ -247,7 +250,8 @@ func (s *Service) myRooms(w http.ResponseWriter, r *http.Request) error {
 	}
 	roster := r.URL.Query().Get("roster") == "1"
 	s.mu.RLock()
-	if s.st.Devices[d.ID].Blocked {
+	d = s.st.Devices[d.ID]
+	if d.Blocked {
 		s.mu.RUnlock()
 		return forbidden
 	}
@@ -262,7 +266,8 @@ func (s *Service) myRooms(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		view := myRoom{
-			memberView: s.memberView(m, now), Name: room.Name, Kind: room.Kind,
+			NetworkAllowed: d.allowsNetwork(m),
+			memberView:     s.memberView(m, now), Name: room.Name, Kind: room.Kind,
 			Cover: room.Cover, Expires: room.Expires, RoomEnabled: room.Enabled,
 			ConfigVersion: m.ConfigVersion,
 		}
@@ -301,5 +306,5 @@ func (s *Service) myRooms(w http.ResponseWriter, r *http.Request) error {
 	if len(out) != 0 {
 		status = "approved"
 	}
-	return write(w, 200, object{"device_id": d.ID, "status": status, "rooms": out})
+	return write(w, 200, object{"device_id": d.ID, "status": status, "rooms": out, "network_guard": d.GuardHash != ""})
 }

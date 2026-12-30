@@ -13,11 +13,14 @@ import (
 	"time"
 )
 
-const hubVersion = "0.11.6"
+const hubVersion = "0.11.8"
 
 var updateVersion = regexp.MustCompile("^(?:0\\.11\\.(?:0|[1-9][0-9]{0,2}))$")
 
 type hubUpdateStatus struct {
+	CoreVersion    string `json:"core_version,omitempty"`
+	CoreAvailable  string `json:"core_available,omitempty"`
+	CoreResult     string `json:"core_result,omitempty"`
 	Version        string `json:"version"`
 	Enabled        bool   `json:"enabled"`
 	Channel        string `json:"channel"`
@@ -56,6 +59,15 @@ func (s *Service) hubUpdate() hubUpdateStatus {
 		return fallback
 	}
 	if state.Available != "" && !updateVersion.MatchString(state.Available) {
+		return fallback
+	}
+	if state.CoreVersion != "" && !coreVersion.MatchString(state.CoreVersion) ||
+		state.CoreAvailable != "" && !coreVersion.MatchString(state.CoreAvailable) {
+		return fallback
+	}
+	switch state.CoreResult {
+	case "", "up_to_date", "available", "updated", "failed", "checking":
+	default:
 		return fallback
 	}
 	state.Version = hubVersion

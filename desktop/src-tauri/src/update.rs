@@ -1,5 +1,9 @@
 //! Separate trust domain for releases. No server profile, IPC payload, runtime
 //! environment variable or remote redirect can choose an installer or a key.
+mod payload;
+mod public;
+pub use payload::{probe, wait_for_previous};
+pub(crate) use public::request_exit;
 use reqwest::{redirect::Policy, Client, Url};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use semver::Version;
@@ -29,6 +33,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Serialize)]
 pub struct Status {
     configured: bool,
+    github: bool,
     version: Option<String>,
     bytes: u64,
     ready: bool,
@@ -279,10 +284,26 @@ impl Release {
     }
 }
 
+type InstallLease = (
+    tokio::sync::MutexGuard<'static, ()>,
+    tokio::sync::OwnedRwLockWriteGuard<()>,
+);
+
 #[derive(Default)]
-pub struct Updater(Mutex<Option<(Release, bool)>>);
+pub struct Updater(
+    Mutex<Option<(Release, bool)>>,
+    Mutex<Option<public::Candidate>>,
+);
 impl Updater {
-    pub async fn run(&self, action: &str) -> Result<Status> {
+    pub async fn run(
+        &self,
+        action: &str,
+        channel: &str,
+        lease: Option<(InstallLease, tauri::AppHandle)>,
+    ) -> Result<Status> {
+        if !cfg!(feature = "installed") {
+            return public::run(&self.1, action, channel, lease).await;
+        }
         let channel = Channel::configured();
         let mut state = self.0.try_lock().map_err(|_| "update_busy")?;
         if state
@@ -325,6 +346,7 @@ impl Updater {
         let next = state.as_ref();
         Ok(Status {
             configured: channel.is_some(),
+            github: false,
             version: next.map(|(r, _)| r.version.clone()),
             ready: next.is_some_and(|(_, ready)| *ready),
             bytes: next.map_or(0, |(r, _)| r.bytes),

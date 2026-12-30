@@ -55,6 +55,7 @@ try {
     window.picks = [null, 'core_source', 'core_integrity', 'core_write', 'ready']
     window.downloads = ['core_download_network', 'core_download_invalid', 'ready']
     window.calls = []
+    window.vaultChecks = []
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       invoke: async (cmd, args) => {
@@ -92,6 +93,12 @@ try {
           return { status: 'pending', device_id: 'sample', hostname: 'guest', rooms: [] }
         }
         if (cmd === 'lock') return
+        // Opening the admin-only login checks local Credential Manager. No
+        // login or server request is permitted before the user submits.
+        if (window.expectVaultCheck && cmd === 'admin' && args.path === 'remembered') {
+          window.vaultChecks.push(args)
+          return { status: 200, data: { remembered: false } }
+        }
         window.calls.push(['unexpected', cmd])
         throw Error('unknown command')
       },
@@ -244,8 +251,13 @@ try {
   await load()
   await click('first-add')
   await id('admin-address').fill('https://admin.example.test')
+  await page.evaluate(() => { window.expectVaultCheck = true })
   await click('server-save')
   await id('admin-password').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.vaultChecks), [{
+    base: 'https://admin.example.test', path: 'remembered', method: 'POST',
+    body: { device_origin: '', owner: true },
+  }])
   assert.deepEqual(await calls(), [])
   assert.deepEqual(errors, [])
   console.log('[Orbit] PASS admin_only_without_core_and_no_background_requests')

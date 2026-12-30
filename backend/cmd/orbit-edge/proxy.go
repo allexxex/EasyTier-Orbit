@@ -46,6 +46,13 @@ func allowedHTTP(r *http.Request, admin bool) bool {
 	if admin {
 		return (get && (p == "/" || strings.HasPrefix(p, "/assets/"))) || strings.HasPrefix(p, "/api/admin/")
 	}
+	if p == "/api/network-guard" {
+		return (r.Method == http.MethodGet || r.Method == http.MethodPut) && r.URL.RawQuery == "" && !r.URL.ForceQuery
+	}
+	if p == "/api/relay/heartbeat" {
+		return r.Method == http.MethodPost && r.URL.RawQuery == "" && !r.URL.ForceQuery &&
+			len(r.Header.Values("Authorization")) == 1
+	}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		// Invitation codes live in the browser fragment. Never forward a

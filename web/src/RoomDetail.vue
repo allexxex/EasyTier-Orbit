@@ -55,8 +55,8 @@ const moving = ref(''),
   over = ref(false)
 const stats = computed(() => [
   ['运行中', active(props.r)],
-  ['待处理', props.r.members.filter((m) => ['waiting', 'stopping', 'issuing'].includes(m.status)).length],
-  ['异常', props.r.members.filter((m) => ['unknown', 'ip_mismatch', 'ip_unassigned'].includes(m.status)).length],
+  ['待处理', props.r.members.filter((m) => ['waiting', 'stopping', 'issuing', 'network_pending'].includes(m.status)).length],
+  ['异常', props.r.members.filter((m) => ['unknown', 'ip_mismatch', 'ip_unassigned', 'network_conflict', 'network_unverified'].includes(m.status)).length],
 ])
 function change(m: Member, e: Event) {
   const el = e.target as HTMLSelectElement
@@ -195,13 +195,13 @@ async function deleteRule(index: number) {
             </button>
             <span class="mono">{{ m.virtual_ip }}</span>
             <span>
-              {{ m.latency_ms == null ? '—' : m.latency_ms < 1 ? '<1 ms' : Math.round(m.latency_ms) + ' ms' }}
+              {{ m.status !== 'running' || m.latency_ms == null ? '—' : m.latency_ms < 1 ? '<1 ms' : Math.round(m.latency_ms) + ' ms' }}
             </span>
             <span
               :class="
                 m.status === 'running'
                   ? 'accent'
-                  : ['unknown', 'ip_mismatch', 'ip_unassigned'].includes(m.status)
+                  : ['unknown', 'ip_mismatch', 'ip_unassigned', 'network_conflict', 'network_unverified'].includes(m.status)
                     ? 'danger'
                     : ''
               "

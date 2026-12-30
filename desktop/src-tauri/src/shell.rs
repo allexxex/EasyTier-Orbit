@@ -200,7 +200,7 @@ async fn network_check(
     window: WebviewWindow,
     session: State<'_, Session>,
     base: Option<String>,
-    rooms: Vec<Ipv4Addr>,
+    rooms: Vec<crate::inspection::RoomTarget>,
 ) -> Result<crate::inspection::Report, String> {
     check_view(&window)?;
     crate::inspection::inspect(&session.service, base, rooms).await
@@ -366,11 +366,27 @@ fn startup_setting(enabled: Option<bool>) -> io::Result<bool> {
 async fn orbit_update(
     window: WebviewWindow,
     updater: State<'_, crate::update::Updater>,
+    session: State<'_, Session>,
     action: String,
+    channel: Option<String>,
 ) -> Result<crate::update::Status, String> {
     check_view(&window)?;
-    let status = updater.run(&action).await.map_err(str::to_owned)?;
-    if action == "install" {
+    let guard = if action == "install" && !cfg!(feature = "installed") {
+        let import = IMPORTING.try_lock().map_err(|_| "update_busy")?;
+        let disconnected = session
+            .service
+            .core_change()
+            .await
+            .map_err(|_| "update_connected")?;
+        Some(((import, disconnected), window.app_handle().clone()))
+    } else {
+        None
+    };
+    let status = updater
+        .run(&action, channel.as_deref().unwrap_or("stable"), guard)
+        .await
+        .map_err(str::to_owned)?;
+    if action == "install" && cfg!(feature = "installed") {
         window.app_handle().exit(0);
     }
     Ok(status)
@@ -432,6 +448,9 @@ async fn window_action(window: WebviewWindow, action: String) -> Result<(), Stri
             window.hide()
         }
         "quit" => {
+            if !crate::update::request_exit() {
+                return Err("update_busy".into());
+            }
             handle.exit(0);
             Ok(())
         }
@@ -488,7 +507,11 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
                     let _ = app.emit_to(MAIN, "tray-disconnect", ());
                 });
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                if crate::update::request_exit() {
+                    app.exit(0);
+                }
+            }
             other => {
                 if crate::tray::target(app, other) {
                     show_main(app);
@@ -565,6 +588,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("EasyTier Orbit could not start");
     app.run(|app, event| {
+        if let RunEvent::ExitRequested { ref api, .. } = event {
+            if !crate::update::request_exit() {
+                api.prevent_exit();
+            }
+        }
         if let RunEvent::Exit = event {
             // App::run may exit the process before Rust destructors run.
             // Release all owned cores, with job close as a final fallback.

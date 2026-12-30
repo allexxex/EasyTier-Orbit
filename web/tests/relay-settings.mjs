@@ -12,7 +12,9 @@ const modules = {
   '@lucide/vue': new Proxy({}, { get: () => 'svg' }),
   './CertificatePanel.vue': { default: 'certificate' },
   './AdminPassword.vue': { default: 'admin-password' },
+  './HubUpdatePanel.vue': { default: 'hub-update-panel' },
   './RelayInstaller.vue': { default: 'installer' },
+  './RelayUpdatePanel.vue': { default: 'relay-update-panel' },
 }
 function compile(source) {
   const { outputText } = ts.transpileModule(source, {

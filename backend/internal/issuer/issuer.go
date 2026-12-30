@@ -119,6 +119,7 @@ func New(o Options) (*Manager, error) {
 	if o.Dir, err = filepath.Abs(o.Dir); err != nil || privateDir(o.Dir) != nil {
 		return nil, errStorage
 	}
+	var runtime string
 	for _, spec := range []struct {
 		path *string
 		name string
@@ -132,9 +133,14 @@ func New(o Options) (*Manager, error) {
 			return nil, errInvalid
 		}
 		*spec.path = path
-		if e = checkVersion(path, spec.name, o.Dir); e != nil {
+		version, e := checkVersion(path, spec.name, o.Dir)
+		if e != nil {
 			return nil, e
 		}
+		if runtime != "" && runtime != version {
+			return nil, errors.New("issuer: core and CLI versions differ")
+		}
+		runtime = version
 	}
 	return &Manager{opts: o, rooms: make(map[string]*room)}, nil
 }

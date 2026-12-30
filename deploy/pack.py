@@ -20,10 +20,14 @@ from onefile import make_installer
 BINARIES = {"orbit-edge", "et-rooms"}
 
 
-def make_relay(root, version):
+RELAY_FILES = ["standalone.py", "upstream.py", "orbitctl.py", "layout.py", "VERSION",
+               "relay_update.py", "hub_update.py"]
+
+
+def relay_archive(root, version):
     """Only the relay installer and its standard-library dependencies."""
     prefix = f"et-orbit-node-{version}"
-    names = ["standalone.py", "upstream.py", "orbitctl.py", "layout.py", "VERSION"]
+    names = RELAY_FILES
     buf = BytesIO()
     with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
@@ -34,7 +38,11 @@ def make_relay(root, version):
                 member = tarfile.TarInfo(prefix+"/"+name)
                 member.size = len(data)
                 archive.addfile(member, BytesIO(data))
-    return make_installer(buf.getvalue(), prefix, names, "standalone")
+    return buf.getvalue()
+
+
+def make_relay(root, version):
+    return make_installer(relay_archive(root, version), f"et-orbit-node-{version}", RELAY_FILES, "standalone")
 
 
 def xshell_kit(root, scripts):
@@ -90,7 +98,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
     if sum(bool(target) for target in (dev06, diagnostics, relay_recovery)) > 1:
         raise ValueError("ambiguous_build_target")
     base = (root / "VERSION").read_text().strip()
-    if base != "0.11.6":
+    if base != "0.11.8":
         raise ValueError("unexpected_base_version")
     suffix = "-dev.3" if relay_recovery else "-dev.2" if diagnostics else "-dev" if dev06 else ""
     version = base + suffix
@@ -146,6 +154,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
         }
         outputs = {
             artifact.name: archive_bytes,
+            f"et-orbit-node-{version}-linux-amd64.tar.gz": relay_archive(root, version),
             "orbit-hub.run": make_installer(archive_bytes, prefix, list(items)),
             **scripts,
             f"Orbit-Hub-{version}-Xshell.zip": xshell_kit(root, scripts),

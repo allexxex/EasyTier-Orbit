@@ -1,18 +1,19 @@
-//! Read-only. Only counts and verdicts leave this module, never adapter names,
-//! OS account information, IP addresses or a raw HTTP response.
+//! Read-only checks. The local view may identify the conflicting adapter.
+//! Self-check reports and diagnostic exports contain only counts and verdicts.
+mod win32;
+
 use crate::service::Service;
-use serde::Serialize;
-use std::{mem::size_of, net::Ipv4Addr, ptr};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem::size_of,
+    net::Ipv4Addr,
+    ptr,
+};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA},
-    NetworkManagement::{
-        IpHelper::{
-            GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
-            GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
-        },
-        Ndis::IfOperStatusUp,
-    },
-    Networking::WinSock::{AF_INET, SOCKADDR_IN},
+    Foundation::CloseHandle,
     Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -48,15 +49,165 @@ pub(crate) fn elevated() -> Option<bool> {
     }
 }
 
-// A logical core address is not proof of an operating-system interface.
-#[cfg(not(test))]
-pub(crate) fn verify_room_interfaces(data: &mut serde_json::Value) {
-    if let Some(local) = interfaces() {
-        mark_missing_interfaces(data, &local);
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RoomTarget {
+    virtual_ip: Ipv4Addr,
+    instance_id: String,
+}
+
+#[derive(Default)]
+pub(crate) struct Snapshot {
+    // The two IP Helper tables share stable interface LUIDs.
+    adapters: BTreeMap<u64, Adapter>,
+}
+
+#[derive(Default)]
+struct Adapter {
+    name: String,
+    addresses: Vec<Address>,
+    routes: Vec<(Ipv4Addr, u8)>,
+}
+
+struct Address {
+    ip: Ipv4Addr,
+    prefix: u8,
+    preferred: bool,
+    duplicate: bool,
+}
+
+// Must match backend/internal/rooms/webhook.go. An arbitrary orb-* adapter
+// (including one created by another server) is not this room's interface.
+fn device_name(instance_id: &str) -> String {
+    let hash = format!("{:x}", Sha256::digest(instance_id.as_bytes()));
+    format!("orb-{}", &hash[..11])
+}
+
+fn overlaps(ip: Ipv4Addr, other: Ipv4Addr, prefix: u8) -> bool {
+    prefix != 0 && (ip.to_bits() ^ other.to_bits()).leading_zeros() >= u32::from(prefix.min(24))
+}
+
+impl Snapshot {
+    pub(crate) fn owns(&self, ip: Ipv4Addr, instance_id: &str) -> bool {
+        let name = device_name(instance_id);
+        self.adapters.values().any(|a| {
+            a.name.eq_ignore_ascii_case(&name)
+                && a.addresses.iter().any(|addr| {
+                    addr.ip == ip && addr.prefix == 24 && addr.preferred && !addr.duplicate
+                })
+        })
+    }
+
+    fn collision(&self, ip: Ipv4Addr, instance_id: &str) -> Option<(&'static str, &str)> {
+        let name = device_name(instance_id);
+        let mut subnet = None;
+        let mut route = None;
+        let mut interface = None;
+        for a in self.adapters.values() {
+            let own = a.name.eq_ignore_ascii_case(&name);
+            for addr in &a.addresses {
+                if addr.ip == ip && (!own || addr.duplicate) {
+                    return Some(("ip", &a.name));
+                }
+                if own {
+                    // A newly created interface may briefly have only APIPA.
+                    // A different configured IPv4 on this exact name is unsafe.
+                    if addr.ip != ip && !addr.ip.is_link_local() {
+                        interface = Some(("interface", a.name.as_str()));
+                    }
+                } else if overlaps(ip, addr.ip, addr.prefix) {
+                    subnet = Some(("subnet", a.name.as_str()));
+                }
+            }
+            if !own
+                && a.routes
+                    .iter()
+                    .any(|&(other, bits)| overlaps(ip, other, bits))
+            {
+                route = Some(("route", a.name.as_str()));
+            }
+        }
+        interface.or(subnet).or(route)
+    }
+
+    pub(crate) fn conflict(&self, ip: Ipv4Addr, instance_id: &str) -> Option<&'static str> {
+        self.collision(ip, instance_id).map(|(reason, _)| reason)
+    }
+
+    pub(crate) fn conflict_adapter(&self, ip: Ipv4Addr, instance_id: &str) -> Option<String> {
+        let (_, alias) = self.collision(ip, instance_id)?;
+        // This label is for the local view only. Omit controls, bidirectional
+        // overrides and unbounded strings even if supplied by a device driver.
+        let label: String = alias
+            .chars()
+            .filter(|c| {
+                !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+            .take(64)
+            .collect();
+        (!label.trim().is_empty()).then(|| label.trim().to_owned())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(entries: &[(&str, Ipv4Addr, u8)]) -> Self {
+        let mut local = Self::default();
+        for (index, &(name, ip, prefix)) in entries.iter().enumerate() {
+            local.adapters.insert(
+                index as u64,
+                Adapter {
+                    name: name.into(),
+                    addresses: vec![Address {
+                        ip,
+                        prefix,
+                        preferred: true,
+                        duplicate: false,
+                    }],
+                    routes: vec![],
+                },
+            );
+        }
+        local
     }
 }
 
-fn mark_missing_interfaces(data: &mut serde_json::Value, local: &[(Ipv4Addr, u8)]) {
+pub(crate) fn snapshot() -> Option<Snapshot> {
+    win32::read()
+}
+
+// Only the creator's allocator consumes these locally. Do not send the raw
+// address table or interface identifiers to the hub.
+pub(crate) fn occupied_networks() -> Option<Vec<(Ipv4Addr, u8)>> {
+    let mut networks = BTreeSet::new();
+    for adapter in snapshot()?.adapters.into_values() {
+        networks.extend(
+            adapter
+                .addresses
+                .iter()
+                .filter(|a| a.prefix > 0)
+                .map(|a| (a.ip, a.prefix)),
+        );
+        networks.extend(adapter.routes);
+    }
+    Some(networks.into_iter().collect())
+}
+
+pub(crate) fn mark_room(room: &mut Value, status: &str) {
+    room["status"] = json!(status);
+    room["latency_ms"] = Value::Null;
+    room["peers"] = Value::Null;
+    if let Some(members) = room["members"].as_array_mut() {
+        for member in members {
+            if let Some(fields) = member.as_object_mut() {
+                fields.remove("connection");
+                fields.remove("relay_index");
+                fields.remove("link_latency_ms");
+            }
+        }
+    }
+}
+
+// A logical core address is not proof of a usable Windows interface.
+pub(crate) fn verify_room_interfaces(data: &mut Value, local: Option<&Snapshot>) {
     let Some(rooms) = data["rooms"].as_array_mut() else {
         return;
     };
@@ -64,126 +215,57 @@ fn mark_missing_interfaces(data: &mut serde_json::Value, local: &[(Ipv4Addr, u8)
         if room["status"] != "running" {
             continue;
         }
-        let Some(ip) = room["virtual_ip"]
+        let ip = room["virtual_ip"]
             .as_str()
-            .and_then(|raw| raw.parse::<Ipv4Addr>().ok())
-        else {
+            .and_then(|s| s.parse::<Ipv4Addr>().ok());
+        let (Some(local), Some(ip), Some(id)) = (local, ip, room["instance_id"].as_str()) else {
+            mark_room(room, "network_unverified");
             continue;
         };
-        if !local
-            .iter()
-            .any(|(address, prefix)| *address == ip && *prefix == 24)
-        {
-            room["status"] = serde_json::json!("ip_unassigned");
-            room["latency_ms"] = serde_json::Value::Null;
-            room["peers"] = serde_json::Value::Null;
-            if let Some(members) = room["members"].as_array_mut() {
-                for member in members {
-                    if let Some(fields) = member.as_object_mut() {
-                        fields.remove("connection");
-                        fields.remove("relay_index");
-                        fields.remove("link_latency_ms");
-                    }
-                }
+        if let Some(reason) = local.conflict(ip, id) {
+            let adapter = local.conflict_adapter(ip, id);
+            mark_room(room, "network_conflict");
+            room["conflict_reason"] = json!(reason);
+            if let Some(name) = adapter {
+                room["conflict_adapter"] = json!(name);
             }
+        } else if !local.owns(ip, id) {
+            mark_room(room, "ip_unassigned");
         }
     }
 }
 
-fn interfaces() -> Option<Vec<(Ipv4Addr, u8)>> {
-    let mut bytes = 15_000u32;
-    for _ in 0..3 {
-        if bytes == 0 || bytes > 2_000_000 {
-            return None;
-        }
-        // Keep the aligned backing buffer alive while walking the Win32 lists.
-        let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
-        let mut adapter = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        let mut result = Vec::new();
-        unsafe {
-            let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-            match GetAdaptersAddresses(AF_INET as u32, flags, ptr::null(), adapter, &mut bytes) {
-                ERROR_BUFFER_OVERFLOW => continue,
-                ERROR_NO_DATA => return Some(result),
-                0 => (),
-                _ => return None,
-            }
-            while let Some(a) = adapter.as_ref() {
-                adapter = a.Next;
-                if a.OperStatus != IfOperStatusUp {
-                    continue;
-                }
-                let mut unicast = a.FirstUnicastAddress;
-                while let Some(u) = unicast.as_ref() {
-                    unicast = u.Next;
-                    let addr = u.Address;
-                    if addr.lpSockaddr.is_null()
-                        || addr.iSockaddrLength < size_of::<SOCKADDR_IN>() as i32
-                    {
-                        continue;
-                    }
-                    let v4 = &*addr.lpSockaddr.cast::<SOCKADDR_IN>();
-                    if v4.sin_family == AF_INET && u.OnLinkPrefixLength <= 32 {
-                        result.push((
-                            Ipv4Addr::from(v4.sin_addr.S_un.S_addr.to_ne_bytes()),
-                            u.OnLinkPrefixLength,
-                        ));
-                    }
-                }
-            }
-        }
-        return Some(result);
-    }
-    None
-}
-
-fn matches(rooms: &[Ipv4Addr], local: &[(Ipv4Addr, u8)]) -> (usize, bool) {
-    let mut count = 0;
+fn matches(rooms: &[RoomTarget], local: &Snapshot) -> (usize, bool) {
+    let mut matched = BTreeSet::new();
     let mut overlap = false;
-    for (i, room) in rooms.iter().enumerate() {
-        if rooms[..i]
-            .iter()
-            .any(|other| other.octets()[..3] == room.octets()[..3])
-        {
+    let mut subnets = BTreeSet::new();
+    for room in rooms {
+        let ip = room.virtual_ip;
+        if !subnets.insert(ip.to_bits() >> 8) || local.conflict(ip, &room.instance_id).is_some() {
             overlap = true;
         }
-        let mut exact = 0;
-        for &(ip, prefix) in local {
-            if ip == *room {
-                exact += 1;
-                continue;
-            }
-            let bits = prefix.min(24);
-            if bits > 0 && (ip.to_bits() ^ room.to_bits()).leading_zeros() >= u32::from(bits) {
-                overlap = true;
-            }
-        }
-        // A single local address may be claimed by two different servers.
-        if exact
-            > rooms[..i]
-                .iter()
-                .filter(|earlier| **earlier == *room)
-                .count()
-        {
-            count += 1;
-        }
-        if exact > 1 {
-            overlap = true;
+        if local.owns(ip, &room.instance_id) {
+            // Identical claims on two servers cannot prove two TUNs exist.
+            matched.insert((ip, room.instance_id.as_str()));
         }
     }
-    (count, overlap)
+    (matched.len(), overlap)
 }
 
 pub async fn inspect(
     service: &Service,
     base: Option<String>,
-    rooms: Vec<Ipv4Addr>,
+    rooms: Vec<RoomTarget>,
 ) -> Result<Report, String> {
-    if rooms.len() > 1024 || rooms.iter().any(|a| !a.is_private()) {
+    if rooms.len() > 1024
+        || rooms
+            .iter()
+            .any(|r| !r.virtual_ip.is_private() || r.instance_id.len() != 36)
+    {
         return Err("invalid_request".into());
     }
     let local = tauri::async_runtime::spawn_blocking(move || {
-        let result = interfaces().map(|ips| matches(&rooms, &ips));
+        let result = snapshot().map(|local| matches(&rooms, &local));
         Report {
             core: crate::versions::status()
                 .ok()
@@ -216,57 +298,4 @@ pub async fn inspect(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn room_networks_and_active_interfaces() {
-        let a = Ipv4Addr::new(10, 84, 7, 1);
-        let b = Ipv4Addr::new(10, 84, 7, 2);
-        let c = Ipv4Addr::new(10, 84, 12, 1);
-        assert_eq!(matches(&[a], &[(a, 24), (c, 24)]), (1, false));
-        assert_eq!(matches(&[a], &[(c, 16)]), (0, true));
-        assert_eq!(matches(&[a, b], &[]), (0, true));
-        assert_eq!(matches(&[a, a], &[(a, 24)]), (1, true));
-        assert_eq!(matches(&[a, a], &[(a, 24), (a, 24)]), (2, true));
-        assert_eq!(matches(&[a], &[(a, 24), (a, 24)]), (1, true));
-        assert_eq!(matches(&[a, c], &[(a, 24)]), (1, false));
-    }
-    #[tokio::test]
-    async fn offline_check_is_read_only_and_returns_only_verdicts() {
-        let v = inspect(&Service::default(), None, vec![]).await.unwrap();
-        assert_eq!(v.endpoint, "skipped");
-        assert_eq!(v.expected, 0);
-        assert!(v.elevated.is_some());
-        assert_eq!(v.matched, Some(0));
-        assert_eq!(v.overlap, Some(false));
-        assert_eq!(
-            serde_json::to_value(&v).unwrap().as_object().unwrap().len(),
-            6
-        );
-    }
-}
-
-#[cfg(test)]
-mod local_address_tests {
-    use super::*;
-    #[test]
-    fn absent_or_wrong_prefix_does_not_claim_connected() {
-        let mut data = serde_json::json!({"rooms":[
-            {"status":"running","virtual_ip":"10.72.1.1","latency_ms":12,"peers":1,"members":[{"connection":"relay","relay_index":1,"link_latency_ms":12}]},
-            {"status":"running","virtual_ip":"10.72.2.1","latency_ms":2},
-            {"status":"ip_mismatch","virtual_ip":"10.72.3.1"}
-        ]});
-        mark_missing_interfaces(
-            &mut data,
-            &[
-                (Ipv4Addr::new(10, 72, 1, 1), 32),
-                (Ipv4Addr::new(10, 72, 2, 1), 24),
-            ],
-        );
-        assert_eq!(data["rooms"][0]["status"], "ip_unassigned");
-        assert!(data["rooms"][0]["latency_ms"].is_null());
-        assert!(data["rooms"][0]["members"][0].get("connection").is_none());
-        assert_eq!(data["rooms"][1]["status"], "running");
-        assert_eq!(data["rooms"][2]["status"], "ip_mismatch");
-    }
-}
+mod tests;

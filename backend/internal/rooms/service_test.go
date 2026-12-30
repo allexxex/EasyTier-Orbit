@@ -411,7 +411,7 @@ func TestRetryAndRenewal(t *testing.T) {
 func TestReservedSubnet(t *testing.T) {
 	st := state{Rooms: map[string]room{}}
 	for i := 1; i <= 126; i++ {
-		room, err := st.newRoom()
+		room, err := st.newRoom(nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -185,3 +185,18 @@ class SignedUpdates(unittest.TestCase):
                  patch.object(ctl,"stage") as stage,patch.object(ctl,"change") as change:
                 with self.assertRaises(Problem):u.execute(Plan(),current,"update-tick")
                 stage.assert_not_called();change.assert_not_called()
+
+    def test_exclusive_database_checked_only_after_stop_and_restarted_on_mismatch(self):
+        from types import SimpleNamespace
+        plan=SimpleNamespace(hub=True,quick=True)
+        events=[]
+        with patch.object(ctl,"verify_site",return_value=Path("old")),patch.object(ctl,"probe"), \
+             patch.object(ctl,"database_schema",side_effect=lambda _:events.append("schema") or 4), \
+             patch.object(ctl,"stop",side_effect=lambda _:events.append("stop")), \
+             patch.object(ctl,"start",side_effect=lambda _:events.append("start")), \
+             patch.object(ctl,"backup") as backup,patch.object(ctl,"swap") as swap:
+            with self.assertRaisesRegex(Problem,"manual_schema"):
+                ctl.change(plan,"upgrade",Path("new"),expected_schema=3)
+        self.assertEqual(events,["stop","schema","start"])
+        backup.assert_not_called()
+        swap.assert_not_called()

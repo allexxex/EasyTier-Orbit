@@ -32,6 +32,7 @@ let uploaded = 0
 const settings = {
   quick_setup: true, registration_password_required: true, device_url: '', lab: false,
   peers: [], relay_status: [], relay_maintenance: [], subnet_pool: '10.72.0.0/16',
+  relay_update: {enabled:false,channel:'stable',busy:false,nodes:[]},
   config_server: '', relay_transport: 'tcp', ttl_seconds: 86400,
 }
 const certificate = { bootstrap: true, hosts: ['localhost'], sha256: '1'.repeat(64),
@@ -172,6 +173,7 @@ try {
   assert.deepEqual(patches[1], { peers })
   assert.equal(await field('中继地址 2').inputValue(), origin[1])
   await click('部署中继', rows.nth(1))
+  assert.equal(await page.getByTestId('relay-managed').isChecked(),true)
   await field('内部端口').fill('21111')
   await click('生成接入码')
   await page.getByText(/请避开 21111/).waitFor()
@@ -188,7 +190,7 @@ try {
   await field('一次性接入码').waitFor()
   assert.equal(await field('一次性接入码').inputValue(), once)
   assert.deepEqual(issued, ['relay-profile','relay-code'].map((name) =>
-    ({ name, endpoint: origin[1], listen_port: 22010 })))
+    ({ name, endpoint: origin[1], listen_port: 22010, managed:true })))
   await click('复制接入码')
   assert.equal(await page.evaluate(() => window.copied), once)
   assert.ok(await page.evaluate(([once, key]) => {
@@ -197,11 +199,13 @@ try {
   }, [once, key]))
   await click('隐藏')
   assert.equal(await field('一次性接入码').count(), 0)
+  await page.getByTestId('relay-managed').uncheck()
   await page.setViewportSize({ width: 360, height: 800 })
   await snap('quick-phone')
   expired = true
   await click('生成接入码')
   await page.getByText(/接入码已过期/).waitFor()
+  assert.deepEqual(issued.at(-1),{name:'relay-code',endpoint:origin[1],listen_port:22010})
   assert.equal(await field('一次性接入码').count(), 0)
   expired = false
   await click('生成接入码')

@@ -159,6 +159,7 @@ Section "EasyTier Orbit"
   IfErrors failed
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "DisplayName" "EasyTier Orbit (Lite)"
+  WriteRegStr HKCU "${KEY}" "InstallVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\${APP}"
   WriteRegStr HKCU "${KEY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
@@ -188,7 +189,7 @@ SectionEnd
 Section "Uninstall"
   StrCpy $INSTDIR "${BASE}"
   ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
-  ReadRegStr $1 HKCU "${KEY}" "DisplayVersion"
+  ReadRegStr $1 HKCU "${KEY}" "InstallVersion"
   ${If} $0 != $INSTDIR
   ${OrIf} $1 != "${VERSION}"
     !insertmacro Stop 65 "安装记录与本版本不一致，已停止卸载"

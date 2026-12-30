@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -85,7 +86,17 @@ func command(cmd *exec.Cmd, dir string) {
 	childOptions(cmd)
 }
 
-func checkVersion(path, name, dir string) error {
+var compatibleRuntime = regexp.MustCompile("^2\\.(?:6\\.4(?:-[a-zA-Z0-9._-]+)?|7\\.(?:[2-9]|[1-9][0-9]{1,2}))$")
+
+func runtimeVersion(output, name string) (string, error) {
+	version, ok := strings.CutPrefix(strings.TrimSpace(output), name+" ")
+	if !ok || !compatibleRuntime.MatchString(version) {
+		return "", errors.New("issuer: incompatible EasyTier runtime")
+	}
+	return version, nil
+}
+
+func checkVersion(path, name, dir string) (string, error) {
 	// A freshly switched release may be reading both executables from
 	// cold storage while the other systemd units start. This deadline is
 	// only for the two startup checks, not live RPC or credential calls.
@@ -95,16 +106,12 @@ func checkVersion(path, name, dir string) error {
 	command(cmd, dir)
 	out, err := cmd.Output()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return errors.New("issuer: EasyTier version check timed out")
+		return "", errors.New("issuer: EasyTier version check timed out")
 	}
 	if err != nil {
-		return errors.New("issuer: EasyTier version check failed")
+		return "", errors.New("issuer: EasyTier version check failed")
 	}
-	version := strings.TrimSpace(string(out))
-	if version != name+" 2.6.4" && !strings.HasPrefix(version, name+" 2.6.4-") {
-		return errors.New("issuer: EasyTier 2.6.4 required")
-	}
-	return nil
+	return runtimeVersion(string(out), name)
 }
 
 func localAddr() (string, error) {

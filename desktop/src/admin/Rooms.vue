@@ -31,7 +31,16 @@ import RoomRules from './RoomRules.vue'
 import { copyInvitation } from '../invites'
 import { origin } from '../api'
 
-const props = defineProps<{ rooms: AdminRoom[]; devices: AdminDevice[]; busy: boolean; mutate: Mutation; deviceOrigin: string; adminOrigin: string }>()
+const props = defineProps<{
+  rooms: AdminRoom[]
+  devices: AdminDevice[]
+  busy: boolean
+  mutate: Mutation
+  deviceOrigin: string
+  adminOrigin: string
+  subnetAvoidance: boolean
+  failure: string
+}>()
 const emit = defineEmits<{notify:[text:string]}>()
 const inviteDevice = ref('')
 const copying = ref(false)
@@ -362,7 +371,8 @@ watch(
       </template>
     </template>
 
-    <RoomEditor v-if="editor !== null" :room="editing" :busy="busy" :mutate="mutate" @close="closeEditor" />
+    <RoomEditor v-if="editor !== null" :room="editing" :busy="busy" :mutate="mutate"
+      :subnet-avoidance="subnetAvoidance" :failure="failure" @close="closeEditor" />
     <dialog
       v-if="pending"
       ref="confirmDialog"

@@ -17,7 +17,9 @@ const target = computed(() => props.selected.device || props.selected.address.tr
 const addresses = computed(() =>
   props.servers.flatMap((s) =>
     s.active && !s.stale
-      ? (s.data?.rooms.filter((r) => r.enabled && r.room_enabled).map((r) => r.virtual_ip) ?? [])
+      ? (s.data?.rooms
+          .filter((r) => (r.enabled || r.legacy_paused) && r.room_enabled)
+          .map(({ virtual_ip, instance_id }) => ({ virtual_ip, instance_id })) ?? [])
       : [],
   ),
 )
@@ -54,17 +56,17 @@ const rows = computed(() => {
       !r.expected
         ? '暂无已启用的房间'
         : r.matched == null
-          ? '无法读取网卡'
+          ? '无法核实本机网卡和路由'
           : '匹配 ' + r.matched + ' / ' + r.expected + ' 个房间地址',
     ],
     [
-      '网段冲突',
+      '网段和路由',
       !r.expected
         ? '暂无房间可比对'
         : r.overlap == null
           ? '无法判断'
           : r.overlap
-            ? '可能重叠，请检查房间和本地网段'
+            ? '发现冲突，请查看房间列表中的提示'
             : '未发现重叠',
     ],
     [
@@ -113,7 +115,7 @@ async function check() {
       }}
     </button>
     <small>{{
-      failure || '只读比对所有已连接服务器的房间地址，仅访问当前服务器的健康接口。'
+      failure || '在本机核对各房间的虚拟网卡、地址和路由。仅访问当前服务器的健康接口。'
     }}</small>
     <div v-if="rows.length" data-testid="self-check-result" aria-live="polite">
       <div v-for="[name, value] in rows" :key="name">

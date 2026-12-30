@@ -79,15 +79,20 @@ try {
       if (location.protocol !== 'file:') return
       window.isTauri = true
       const unavailable = location.hash === '#disabled'
+      const github = ['#public', '#auto-idle'].includes(location.hash)
+      const automaticIdle = location.hash === '#auto-idle'
+      if (location.hash === '#public') {
+        for (const p of ['auto', 'check', 'install', 'channel']) localStorage.removeItem('orbit.update.' + p)
+      }
       const servers = ['slow', 'outage', 'expired', 'unknown', 'good'].map((key) => ({
         device: 'https://' + key + '.example.test',
         name: key + '-private',
         admin: '',
-        active: true,
+        active: !automaticIdle,
       }))
       localStorage.setItem('orbit.servers.v1', JSON.stringify({ servers, remember: true }))
       window.calls = []
-      window.result = { configured: !unavailable, version: null, ready: false, bytes: 0 }
+      window.result = { configured: !unavailable, github, version: null, ready: false, bytes: 0 }
       window.__TAURI_INTERNALS__ = {
         transformCallback: () => 1,
         invoke: async (cmd, args) => {
@@ -95,8 +100,8 @@ try {
           if (cmd === 'core_status') return 'ready'
           if (cmd === 'service_mode')
             return {
-              installed: true,
-              enabled: true,
+              installed: !github,
+              enabled: !github,
               running: false,
               recovering: 1,
               origins: servers.map((s) => s.device),
@@ -136,6 +141,7 @@ try {
           }
           if (cmd === 'orbit_update') {
             const a = args.action
+            window.updateChannel = args.channel
             window.calls.push(a)
             if (a === 'check' && window.fail) throw Error('update_invalid')
             if (a === 'check')
@@ -293,6 +299,32 @@ try {
   assert.equal(await id('check-update').count(), 0)
   assert.deepEqual(await calls(), ['status'])
   pass('no_update_source_no_network')
+  await page.goto('about:blank')
+  await page.goto(entry.href + '#public')
+  await id('room').first().waitFor()
+  await click('settings')
+  await click('updates')
+  await layout()
+  assert.deepEqual(await calls(), ['status'])
+  assert.equal(await id('update-channel').inputValue(), 'stable')
+  await id('update-channel').selectOption('preview')
+  await page.waitForFunction(() => window.updateChannel === 'preview')
+  await click('update-auto-check')
+  await id('update-download').waitFor()
+  assert.equal((await calls()).includes('download'), false)
+  assert.equal(await id('update-auto-install').getAttribute('aria-checked'), 'false')
+  await click('update-auto-install')
+  await page.getByText('已下载，等空闲时自动安装').waitFor()
+  assert.equal(await id('update-auto').getAttribute('aria-checked'), 'true')
+  assert.equal((await calls()).includes('install'), false)
+  await layout()
+  pass('public_check_only_preview_and_defer_install_while_connected')
+  await page.goto('about:blank')
+  await page.goto(entry.href + '#auto-idle')
+  await page.waitForFunction(() => window.calls.includes('install'))
+  assert.deepEqual(await calls(), ['status', 'check', 'download', 'install'])
+  assert.equal(await page.evaluate(() => window.updateChannel), 'preview')
+  pass('public_opt_in_idle_update_rechecks_before_install')
 } finally {
   await browser.close()
 }

@@ -1,4 +1,4 @@
-# EasyTier Orbit 0.11.6 安装与配置
+# EasyTier Orbit 0.11.8 安装与配置
 
 **管理端装一次，中继按需单独装。** 不必预先安装 EasyTier Web、创建原版账户或设置私人网络。管理端自带网页、后端和 HTTPS 网关，内部调用原版 EasyTier 2.6.4 组件。尚未添加中继时就可以登录、设置和报到。有可用的游戏中继后再建房。
 
@@ -12,7 +12,7 @@
 ## 1　准备文件
 
 - 适用于 Debian 13 x86_64、systemd、root、Python 3.11+。需要 OpenSSL、系统 CA、iproute2、util-linux、passwd、libc-bin、coreutils。管理机需允许私有网络命名空间。可用 `hostname`、`uname -m`、`cat /etc/debian_version` 核对目标。
-- Windows 解压 `Orbit-Hub-0.11.6-Xshell.zip`。用 Xftp 以二进制方式上传上表所需文件，不要在 Windows 编辑脚本。双击对应的 `Copy-Hub-Command.cmd` 或 `Copy-Relay-Command.cmd`，把带校验的命令粘贴进已登录的 Xshell root 会话。助手只复制命令，不发送 SSH 密码。也可以用 `--print` 只查看命令。
+- Windows 解压 `Orbit-Hub-0.11.8-Xshell.zip`。用 Xftp 以二进制方式上传上表所需文件，不要在 Windows 编辑脚本。双击对应的 `Copy-Hub-Command.cmd` 或 `Copy-Relay-Command.cmd`，把带校验的命令粘贴进已登录的 Xshell root 会话。助手只复制命令，不发送 SSH 密码。也可以用 `--print` 只查看命令。
 - Linux 用户可将同一批的 `SHA256SUMS` 一并上传，进入 `/root` 运行 `sha256sum --ignore-missing -c SHA256SUMS`，确认对应脚本显示 OK。校验清单和脚本应从同一可信构建取得。
 - 两个脚本都内嵌自身安装逻辑。原版内核优先用指定来源、`/root/easytier-linux-x86_64-v2.6.4.zip`、已有 `/opt/easytier`，然后尝试 Gitee 和 GitHub。会核对固定 SHA-256，绝不覆盖原版目录。下载困难时在电脑获取[官方 Linux x86_64 ZIP](https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-linux-x86_64-v2.6.4.zip)，原样上传到目标机 `/root/`。原 ZIP 的 SHA-256 为 `61b659eaedba658fa66fe47d17e1426cdd77e5d02fa15fed447bb4357c09dfd6`。
 

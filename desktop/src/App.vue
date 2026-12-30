@@ -67,11 +67,12 @@ import CorePanel from './CorePanel.vue'
 import { useCore } from './core'
 import { invitation } from './invites'
 import { useTray } from './tray'
+import { held, networkNotice } from './roomNetwork'
 import UpdatePanel from './UpdatePanel.vue'
 import { health, fault, statuses as healthLabels, version } from './health'
 import { useUpdates } from './updates'
 import Console from './admin/Console.vue'
-import { profiles, server, title, connected, reset, type Server, type Profile } from './servers'
+import { profiles, server, title, connected, pausedRooms, reset, type Server, type Profile } from './servers'
 type Dialog = 'profile' | 'remove' | 'servers' | 'join' | 'settings' | 'members' | 'admin' | 'help' | 'health' | 'updates' | 'core' | 'invite' | 'verify' | 'certificate' | ''
 const exampleInfo =
   import.meta.env.MODE === 'showcase'
@@ -135,7 +136,10 @@ const coreTitle = computed(() => core.version === 'custom' ? '自定义' : core.
 const coreLocked = computed(() => switching.value || servers.some(s => s.active || !!s.pending || s.syncing) || !!busy.value)
 const fromSettings = ref(false)
 const needsCore = computed(() => core.state === 'missing' || core.state === 'invalid')
-const updates = useUpdates()
+const updates = useUpdates(() =>
+  !coreLocked.value && !core.busy && !admin.value && !inspectingAdmin.value &&
+  !saving.value && !dialog.value && !waiting.value.length && !code.value && !password.value
+)
 const modePrompt = ref(false)
 const switching = ref(false)
 const ipCopied = ref(''),
@@ -147,7 +151,7 @@ const passInput = ref<HTMLInputElement>(),
   modal = ref<HTMLDialogElement>(),
   focus = ref<HTMLInputElement>()
 const rooms = computed(() => data.value?.rooms || [])
-const running = computed(() => rooms.value.filter((r) => r.status === 'running').length)
+const running = computed(() => rooms.value.filter(isUp).length)
 const current = computed(() => rooms.value.find((r) => r.room_id === selected.value))
 const blocked = computed(() => data.value?.status === 'blocked')
 const canJoin = computed(() => !!data.value && !blocked.value && !stale.value)
@@ -156,17 +160,17 @@ const host = computed(() => (active.value.device ? new URL(active.value.device).
 const conflicts = computed(() => {
   const activeNets = new Set(
     rooms.value
-      .filter((r) => r.enabled && r.room_enabled)
+      .filter((r) => r.enabled && r.room_enabled && !held(r))
       .map((r) => r.virtual_ip.split('.').slice(0, 3).join('.')),
   )
   return servers
     .filter(
       (s) =>
         s !== active.value &&
-        s.active &&
+        s.active && !s.stale &&
         s.data?.rooms.some(
           (r) =>
-            r.enabled && r.room_enabled && activeNets.has(r.virtual_ip.split('.').slice(0, 3).join('.')),
+            r.enabled && r.room_enabled && !held(r) && activeNets.has(r.virtual_ip.split('.').slice(0, 3).join('.')),
         ),
     )
     .map(title)
@@ -181,6 +185,9 @@ const statuses: Record<string, string> = {
   unknown: '同步中',
   ip_mismatch: '地址异常',
   ip_unassigned: '等待虚拟地址',
+  network_conflict: '网络冲突，已暂停',
+  network_unverified: '网络待核实，暂缓连接',
+  network_pending: '等待网络检查',
   issuing: '正在授权',
   stopping: '断开中',
   disabled: '已关闭',
@@ -193,14 +200,13 @@ const icons: Record<string, typeof Trees> = {
 }
 const mark = (r: Room) =>
   r.type === 'admin' ? Shield : r.type === 'isolated' ? LockKeyhole : icons[r.cover] || Gamepad2
-const label = (r: Room) =>
-  !r.room_enabled
-    ? '已暂停'
-    : !r.enabled
-      ? '已关闭'
-      : stale.value
-        ? '未知'
-        : statuses[r.status] || '同步中'
+function label(r: Room) {
+  if (!r.room_enabled) return '已暂停'
+  if (!stale.value && r.legacy_paused && held(r))
+    return r.status === 'network_conflict' ? '网络冲突，已关闭' : '网络待核实，已关闭'
+  if (!r.enabled) return '已关闭'
+  return stale.value ? '未知' : statuses[r.status] || '同步中'
+}
 const isUp = (r: Room) => !stale.value && r.status === 'running' && r.enabled && r.room_enabled
 const delay = (r: Room) =>
   !isUp(r) || r.latency_ms == null ? '—' : (r.latency_ms < 1 ? '< 1' : Math.round(r.latency_ms)) + ' ms'
@@ -751,7 +757,7 @@ onUnmounted(() => {
           @click="open('servers')"
           :title="title(active)"
         >
-          <span class="dot" :class="{ ok: connected(active) }" /><span>{{ title(active) }}</span
+          <span class="dot" :class="{ ok: connected(active) && !pausedRooms(active), pendingDot: pausedRooms(active) }" /><span>{{ title(active) }}</span
           ><ChevronRight />
         </button>
         <button
@@ -919,7 +925,7 @@ onUnmounted(() => {
                 <Plus />加入房间
               </button>
             </div>
-            <p class="sync" v-if="conflicts.length">
+            <p class="sync" v-if="!stale && conflicts.length">
               <CircleAlert />与{{
                 conflicts.join('、')
               }}的房间网段重叠，可能影响通信。请停用冲突房间，或联系管理员更换网段。
@@ -939,7 +945,8 @@ onUnmounted(() => {
                 <span>房间名称</span><span>虚拟 IP</span><span>在线成员</span><span>链路 RTT</span
                 ><span>连接</span><span />
               </div>
-              <article class="row entry" data-testid="room" v-for="room in rooms" :key="room.room_id">
+              <article class="row entry" data-testid="room" v-for="room in rooms" :key="room.room_id"
+                :class="{ held: !stale && held(room) }">
                 <button
                   data-testid="detail"
                   class="identity"
@@ -967,7 +974,7 @@ onUnmounted(() => {
                   @click="open('members', room.room_id)"
                   :title="'查看成员 · ' + room.name"
                 >
-                  <Users />{{ stale ? '—' : room.online_members }}
+                  <Users />{{ stale || held(room) ? '—' : room.online_members }}
                 </button>
                 <span class="metric latency" :title="isUp(room) ? '最佳活动链路的平均往返延迟，不代表游戏延迟' : '暂无延迟数据'"
                   ><Signal
@@ -980,6 +987,7 @@ onUnmounted(() => {
                   role="switch"
                   :aria-checked="room.enabled"
                   :aria-label="room.name + ' 的连接'"
+                  :title="!stale && held(room) ? (room.legacy_paused ? '请在问题解决后手动开启连接' : '此房间已启用，当前连接暂停。关闭后将停止自动重试。') : undefined"
                   :disabled="!!busy || stale || !room.room_enabled"
                   @click="
                     apply('toggle', { room_id: room.room_id, enabled: !room.enabled }, room.room_id)
@@ -994,6 +1002,9 @@ onUnmounted(() => {
                 >
                   <ChevronRight />
                 </button>
+                <p v-if="!stale && held(room)" class="network-notice" role="status" data-testid="network-notice">
+                  <CircleAlert aria-hidden="true" />{{ networkNotice(room) }}
+                </p>
               </article>
             </section>
             <div v-if="rooms.length" class="summary">
@@ -1099,7 +1110,7 @@ onUnmounted(() => {
           <dl>
             <div>
               <dt>连接状态</dt>
-              <dd :class="{ active: isUp(current) }">{{ label(current) }}</dd>
+              <dd :class="{ active: isUp(current), held: !stale && held(current) }">{{ label(current) }}</dd>
             </div>
             <div>
               <dt>我的虚拟 IP</dt>
@@ -1114,14 +1125,17 @@ onUnmounted(() => {
               <dd>{{ delay(current) }}</dd>
             </div>
           </dl>
+          <p v-if="!stale && held(current)" class="network-notice" role="status">
+            <CircleAlert aria-hidden="true" />{{ networkNotice(current) }}
+          </p>
           <div class="roster-header">
             <h3>房间成员</h3>
-            <small>{{ current.online_members }} 人在线</small>
+            <small v-if="!stale && !held(current)">{{ current.online_members }} 人在线</small>
           </div>
           <div v-if="current.members?.length">
             <div class="player" v-for="(player, i) in current.members" :key="i">
               <span class="avatar"
-                ><UserRound /><span class="dot" :class="{ ok: player.online }"
+                ><UserRound /><span class="dot" :class="{ ok: !stale && player.online && (!player.self || isUp(current)) }"
               /></span>
               <div>
                 <strong>{{ player.self ? '我' : player.hostname }}</strong>

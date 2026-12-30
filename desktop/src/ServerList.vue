@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Ellipsis, Plus, Server as ServerIcon, ShieldCheck } from '@lucide/vue'
-import { title, status, connected, type Server } from './servers'
+import { title, status, connected, pausedRooms, type Server } from './servers'
 defineProps<{ servers: Server[]; active: Server; disabled: boolean }>()
 defineEmits<{ pick: [s: Server]; edit: [s: Server]; add: [] }>()
 </script>
@@ -40,7 +40,7 @@ defineEmits<{ pick: [s: Server]; edit: [s: Server]; add: [] }>()
             ><ServerIcon v-if="s.device" /><ShieldCheck v-else />
             <i
               class="dot"
-              :class="{ ok: connected(s), pendingDot: s.stale || s.pending || s.wantPass }"
+              :class="{ ok: connected(s) && !pausedRooms(s), pendingDot: s.stale || s.pending || s.wantPass || pausedRooms(s) }"
             />
           </span>
           <span class="server-name"

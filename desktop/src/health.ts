@@ -2,7 +2,7 @@ import { computed, shallowRef, watch, type Ref } from 'vue'
 import type { ServiceMode } from './api'
 import type { Server } from './servers'
 
-export const version = '0.11.6'
+export const version = '0.11.8'
 export const statuses = {
   idle: ['未连接', '在服务器列表选择连接。'],
   admin: ['仅管理', '未设置设备接入地址。'],
@@ -16,6 +16,8 @@ export const statuses = {
   relay_slow: ['链路延迟偏高', '最佳活动链路的平均 RTT 已达到 100 ms。'],
   relay_unknown: ['暂无链路测量', '已连接，服务端暂无可用的链路 RTT。'],
   room_offline: ['房间连接异常', '检查虚拟网卡、地址分配和中继状态。'],
+  network_conflict: ['房间网络冲突', '冲突房间已暂停，请在房间列表查看原因。'],
+  network_unverified: ['待核实本机网络', '部分房间暂缓连接，请运行一键自检。'],
   starting: ['连接中', '等待内核和房间配置就绪。'],
   connected: ['连接正常', '设备已连接。'],
 } as const
@@ -54,8 +56,10 @@ function assess(s: Server): { state: State; latency_ms: number | null } {
   if (!s.active) return unavailable(s.pending ? 'starting' : 'idle')
   if (s.stale || !s.data) return unavailable('starting')
   if (s.data.status === 'pending') return unavailable('pending')
-  const enabled = s.data.rooms.filter((r) => r.enabled && r.room_enabled)
+  const enabled = s.data.rooms.filter((r) => (r.enabled || r.legacy_paused) && r.room_enabled)
   if (!enabled.length) return unavailable('idle')
+  if (enabled.some((r) => r.status === 'network_conflict')) return unavailable('network_conflict')
+  if (enabled.some((r) => r.status === 'network_unverified')) return unavailable('network_unverified')
   if (enabled.some((r) => r.status === 'offline' || r.status === 'ip_mismatch'))
     return unavailable('room_offline')
   if (enabled.some((r) => r.status !== 'running')) return unavailable('starting')

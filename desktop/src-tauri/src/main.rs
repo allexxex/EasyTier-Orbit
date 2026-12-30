@@ -23,6 +23,16 @@ mod live_test;
 
 fn main() {
     let arg = std::env::args_os().nth(1);
+    if !cfg!(feature = "installed") {
+        if arg.as_deref() == Some(std::ffi::OsStr::new("--orbit-update-probe")) {
+            std::process::exit(if update::probe() { 0 } else { 1 });
+        }
+        if arg.as_deref() == Some(std::ffi::OsStr::new("--orbit-updated")) {
+            if !update::wait_for_previous() {
+                std::process::exit(1);
+            }
+        }
+    }
     if arg.as_deref() == Some(std::ffi::OsStr::new("--ip-gateway")) {
         std::process::exit(if engine::run_ip_gateway().is_ok() {
             0

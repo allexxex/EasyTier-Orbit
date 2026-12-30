@@ -1,5 +1,5 @@
 """Root-owned, opt-in signed GitHub update channel for the Orbit hub.
-No management HTTP request may install software, change timers or select a URL.
+Only authenticated owner requests through the local socket may configure the timer.
 """
 import hashlib
 import json
@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 
 import orbitctl as ctl
+import upstream
 from layout import FILES, Problem, require
 
 REPO = "allexxex/EasyTier-Orbit"
@@ -239,7 +240,7 @@ class Redirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         u=urllib.parse.urlsplit(newurl)
-        require(self.asset and self.redirects==0 and req.full_url.startswith(BASE)
+        require(self.asset and self.redirects==0 and req.full_url.startswith((BASE,upstream.CORE_BASE))
                 and u.scheme=="https" and u.netloc in ("release-assets.githubusercontent.com","objects.githubusercontent.com")
                 and not u.fragment and u.path.startswith(("/github-production-release-asset/","/github-production-release-asset-2e65be/")),
                 "update_unsafe_redirect")
@@ -248,15 +249,17 @@ class Redirect(urllib.request.HTTPRedirectHandler):
 
 
 def download(url, limit, exact=None):
-    asset=url.startswith(BASE)
-    require(url==API or asset and re.fullmatch(re.escape(BASE)+r"v0\.11\.[0-9]{1,3}/(?:hub-update\.json|et-orbit-0\.11\.[0-9]{1,3}-linux-amd64\.tar\.gz)",url),
+    asset=url.startswith((BASE,upstream.CORE_BASE))
+    require(url in (API,upstream.CORE_API) or
+            re.fullmatch(re.escape(BASE)+r"v(0\.11\.[0-9]{1,3})/(?:(?:hub|relay)-update\.json|et-orbit-(?:node-)?\1-linux-amd64\.tar\.gz)",url) or
+            re.fullmatch(re.escape(upstream.CORE_BASE)+r"v(2\.7\.[0-9]{1,3})/easytier-linux-x86_64-v\1\.zip",url),
             "update_untrusted_url")
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(context=ssl.create_default_context()),Redirect(asset))
     req=urllib.request.Request(url,headers={"User-Agent":"EasyTier-Orbit-Hub-Updater",
-        "Accept":"application/json" if url==API else "application/octet-stream","Accept-Encoding":"identity"})
+        "Accept":"application/octet-stream" if asset else "application/json","Accept-Encoding":"identity"})
     try:
-        with opener.open(req,timeout=15) as response:
+        with opener.open(req,timeout=45 if asset else 15) as response:
             require(response.status==200 and response.headers.get("Content-Encoding","identity")=="identity",
                     "update_invalid_response")
             length=response.headers.get("Content-Length")
@@ -277,7 +280,7 @@ def download(url, limit, exact=None):
         raise Problem("update_network_unavailable") from None
 
 
-def choose_release(data, installed, channel):
+def choose_release(data, installed, channel, *, relay=False):
     rows=exact_json(data,2*1024*1024)
     require(isinstance(rows,list) and len(rows)<=20 and channel in ("stable","preview"),"update_invalid_catalog")
     current=version(installed)
@@ -292,10 +295,11 @@ def choose_release(data, installed, channel):
         if candidate<=current or row["prerelease"] and channel!="preview": continue
         assets=row.get("assets")
         require(isinstance(assets,list),"update_invalid_catalog")
-        expected={MANIFEST_NAME,archive_name(raw)}
+        metadata="relay-update.json" if relay else MANIFEST_NAME
+        expected={metadata, f"et-orbit-node-{raw}-linux-amd64.tar.gz" if relay else archive_name(raw)}
         found=[a for a in assets if isinstance(a,dict) and a.get("name") in expected]
         # Skip historical releases without the new signed-update protocol.
-        if not any(a.get("name")==MANIFEST_NAME for a in found): continue
+        if not any(a.get("name")==metadata for a in found): continue
         require(len(found)==2 and {a.get("name") for a in found}==expected and
                 all(a.get("state")=="uploaded" and a.get("browser_download_url")==BASE+tag+"/"+a["name"] for a in found),
                 "update_invalid_catalog")
@@ -383,10 +387,15 @@ def atomic(path, value, mode):
         if tmp.exists(): tmp.unlink()
 
 
-def publish_status(current, config, outcome, candidate=None):
+def publish_status(current, config, outcome, candidate=None, *, core=None):
     version(current)
     if candidate is not None: version(candidate)
-    atomic(ctl.DATA/STATUS_NAME,{"version":current,"enabled":config["enabled"],"channel":config["channel"],
+    if core is None:
+        try:
+            core = {"core_version":ctl.core_receipt(ctl.release_path(ctl.LINK))["version"]}
+        except (OSError,Problem,ValueError):
+            core = {"core_result":"failed"}
+    atomic(ctl.DATA/STATUS_NAME,{**core,"version":current,"enabled":config["enabled"],"channel":config["channel"],
         "result":outcome,"available":candidate,"checked_at":int(time.time())},0o644)
 
 
@@ -439,37 +448,87 @@ def execute(plan, current, mode, preview=False, channel_override=None):
         config=config|{"channel":channel_override}
     elif preview: config=config|{"channel":"preview"}
     candidate=None
+    core={}
     try:
-        publish_status(installed,policy(),"checking" if mode=="update-check" else "updating")
+        current_core=ctl.core_receipt(current)["version"]
+        core={"core_version":current_core,"core_result":"checking"}
+        checking=mode=="update-check"
+        publish_status(installed,policy(),"checking" if checking else "updating",core=core)
         chosen=choose_release(download(API,2*1024*1024),installed,config["channel"])
-        if chosen is None:
-            publish_status(installed,policy(),"up_to_date")
-            print("[Orbit] PASS update_current")
+        if chosen:
+            candidate,release_channel=chosen
+            prefix=BASE+"v"+candidate+"/"
+            manifest=verify_manifest(download(prefix+MANIFEST_NAME,8192),candidate,release_channel)
+        # Failure of the independent upstream catalog must not suppress a
+        # signed Orbit security fix. Report its status separately.
+        runtime=None
+        try:
+            runtime=upstream.core_candidate(current_core)
+            core["core_result"]="available" if runtime else "up_to_date"
+            if runtime:
+                core["core_available"]=runtime["version"]
+        except (OSError,ValueError,Problem):
+            core["core_result"]="failed"
+        if not chosen and not runtime:
+            publish_status(installed,policy(),"up_to_date" if core["core_result"]!="failed" else "failed",core=core)
             return
-        candidate,release_channel=chosen
-        prefix=BASE+"v"+candidate+"/"
-        manifest=verify_manifest(download(prefix+MANIFEST_NAME,8192),candidate,release_channel)
-        publish_status(installed,policy(),"available" if mode=="update-check" else "updating",candidate)
-        if mode=="update-check":
-            print("[Orbit] PASS update_available",candidate)
+        publish_status(installed,policy(),"available" if checking else "updating",candidate,core=core)
+        if checking:
             return
-        require(ctl.database_schema(plan)==SCHEMA,"update_manual_schema_upgrade_required")
-        data=download(prefix+manifest["archive"],manifest["bytes"],manifest["bytes"])
-        # Only a verified archive may reach staging and the existing root-owned
-        # switch. No live services are stopped before all validation completes.
         with tempfile.TemporaryDirectory(prefix="orbit-hub-update-") as work:
-            source=Path(work)
-            extract(data,manifest,source)
+            root=Path(work)
+            source=current
+            if chosen:
+                source=root/"orbit"
+                source.mkdir()
+                data=download(prefix+manifest["archive"],manifest["bytes"],manifest["bytes"])
+                extract(data,manifest,source)
             items=ctl.inputs(source,plan,current)
             mesh=ctl.read(ctl.ETC/"mesh.json")
-            ctl.check_tls(plan,ctl.ETC/"cert.pem",ctl.ETC/"key.pem",source/"orbit-edge")
+            if runtime:
+                try:
+                    items=with_runtime(items,runtime,root)
+                except (OSError,ValueError,Problem):
+                    core["core_result"]="failed"
+                    if not chosen:
+                        raise
+                    runtime=None
             selected=ctl.stage(items,plan,mesh,source=source)
-            ctl.change(plan,"upgrade",selected)
-        publish_status(candidate,policy(),"updated")
-        print("[Orbit] PASS update_installed",candidate)
+            # Extracted files are deliberately non-executable. Probe the
+            # verified, executable copy under /opt, before stopping any service.
+            ctl.check_tls(plan,ctl.ETC/"cert.pem",ctl.ETC/"key.pem",selected/"orbit-edge")
+            ctl.change(plan,"upgrade",selected,expected_schema=SCHEMA)
+        if runtime:
+            core={"core_version":runtime["version"],"core_result":"updated"}
+        publish_status(candidate or installed,policy(),"updated",core=core)
+        print("[Orbit] PASS update_installed",candidate or installed)
     except Exception:
-        actual=current_version(ctl.verify_site(plan))
-        publish_status(actual,policy(),"failed",candidate)
+        actual_path=ctl.verify_site(plan)
+        if core.get("core_result") in ("checking","available"):
+            core["core_result"]="failed"
+        publish_status(current_version(actual_path),policy(),"failed",candidate,core=core)
         raise
 
 
+def with_runtime(items, manifest, root):
+    """Keep the DB server pinned: 2.7.x changes both migrations and the
+    managed_network_configs webhook contract. Only upgrade the network pair."""
+    names=["easytier-core","easytier-cli"]
+    images=upstream.core_download(manifest,names)
+    require(set(images)==set(names),"core_incomplete")
+    runtime=root/"runtime"
+    runtime.mkdir(mode=0o700)
+    web="easytier-web-embed"
+    require(ctl.digest(items[web])==ctl.ET[web],"untrusted_web_dependency")
+    hashes={web:ctl.ET[web]}
+    updated=dict(items)
+    for name,image in images.items():
+        path=runtime/name
+        ctl.write(path,image,0o700)
+        hashes[name]=hashlib.sha256(image).hexdigest()
+        require(ctl.digest(path)==hashes[name],"core_staging_failed")
+        updated[name]=path
+    receipt=runtime/ctl.CORE_RECEIPT
+    ctl.write(receipt,json.dumps({"version":manifest["version"],"hashes":hashes})+"\n",0o600)
+    updated[ctl.CORE_RECEIPT]=receipt
+    return updated

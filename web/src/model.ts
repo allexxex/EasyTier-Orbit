@@ -73,8 +73,30 @@ export type RelayObservation = {
   rooms: number
   maintenance: boolean
 }
+export type RelayUpdate = {
+  enabled: boolean
+  channel: 'stable' | 'preview'
+  busy: boolean
+  nodes: {
+    endpoint: string
+    bound: boolean
+    online: boolean
+    enrolling: boolean
+    last_seen: number
+    version: string
+    core_version: string
+    result: string
+    available?: string
+    core_available?: string
+    pending?: 'check' | 'apply'
+    channel?: 'stable' | 'preview'
+    running?: boolean
+    expired?: boolean
+  }[]
+}
 export type Settings = {
-  hub_update?: { panel_available?: boolean; version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number }
+  hub_update?: { panel_available?: boolean; version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number; core_version?: string; core_available?: string; core_result?: string }
+  relay_update?: RelayUpdate
   quick_setup?: boolean
   device_url?: string
   registration_password_required: boolean
@@ -131,6 +153,9 @@ export const memberStates: Record<string, string> = {
   disabled: '已关闭',
   ip_mismatch: 'IP 异常',
   ip_unassigned: '等待虚拟地址',
+  network_pending: '等待设备检查网络',
+  network_conflict: '网络冲突',
+  network_unverified: '网络待核实',
 }
 export const roomState = (r: Room) =>
   r.deleting
@@ -182,6 +207,9 @@ export const errors: Record<string, string> = {
   admin_password_change_required: '首次登录必须修改初始密码。',
   admin_not_assigned: '设备尚未被设为管理员。',
   invalid_hub_update_request: '无效的更新操作。',
+  invalid_relay_update_request: '无效的中继更新操作。',
+  relay_update_busy: '还有中继任务正在执行或等待领取，请刷新后查看。',
+  relay_update_unbound: '请先在目标中继上安装支持统一更新的版本并接入面板。',
   hub_update_busy: '主控正在执行更新或维护操作，请稍后重试。',
   hub_update_unavailable: '服务器更新控制服务尚未准备就绪。',
   invalid_admin_password: '新密码应为 12 到 72 个 UTF-8 字节，不能全为空格或与当前密码相同。',
@@ -219,6 +247,9 @@ export const errors: Record<string, string> = {
   registration_password_length_6_to_72_bytes: '报到密码应为 6 到 72 字节，且不能全为空格',
   relay_pool_exhausted: '中继预留网络名已用完',
   subnet_pool_exhausted: '没有可用网段，请修改默认网段池',
+  subnet_pool_conflict: '剩余网段均与创建者的网络冲突，请更换默认网段池。',
+  subnet_pool_changed: '网段池已更改，请刷新后重试。',
+  invalid_subnet_avoidance: '网段避让信息无效，请刷新后重试。',
   revocation_pending: '原凭证正在撤销，请稍后再分配',
   internal_error: '服务暂时不可用，请稍后重试',
 }

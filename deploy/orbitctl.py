@@ -64,6 +64,36 @@ def digest(path):
         return sha256(stream.read()).hexdigest()
 
 
+CORE_RECEIPT = "core-release.json"
+
+
+def core_receipt(root):
+    """New digests are authoritative only in a root-owned, installed release.
+
+    --upstream directories and user-supplied media must still match the
+    original distribution. Never import a receipt from the downloaded tar.
+    """
+    path = root / CORE_RECEIPT
+    if not os.path.lexists(path):
+        return {"version": "2.6.4", "hashes": ET}
+    require(root.parent == OPT / "releases" and root.resolve() == root and
+            re.fullmatch(SUPPORTED_VERSION + r"-[0-9a-f]{12}",root.name),
+            "untrusted_core_receipt")
+    for obj in (root.parent,root,path):
+        info = obj.lstat()
+        require(info.st_uid == 0 and not info.st_mode & 0o022, "untrusted_core_receipt")
+    require(plain(path) and path.stat().st_size <= 1024, "untrusted_core_receipt")
+    receipt = read(path)
+    import upstream
+    require(isinstance(receipt,dict) and set(receipt) == {"version","hashes"}
+            and upstream.core_number(receipt["version"]) >= (2,7,2)
+            and isinstance(receipt["hashes"],dict) and set(receipt["hashes"]) == set(ET)
+            and receipt["hashes"]["easytier-web-embed"] == ET["easytier-web-embed"]
+            and all(isinstance(h,str) and re.fullmatch("[a-f0-9]{64}",h)
+                    for h in receipt["hashes"].values()),"untrusted_core_receipt")
+    return receipt
+
+
 def inputs(source, plan, upstream):
     require(plain(source/"VERSION"), "unexpected_symlink")
     require(re.fullmatch(SUPPORTED_VERSION, (source/"VERSION").read_text().strip()), "version")
@@ -80,9 +110,12 @@ def inputs(source, plan, upstream):
     v=(source/"VERSION").read_text().strip().split("-")[0]
     if re.fullmatch(r"0\.11\.[0-9]{1,3}",v) and int(v.split(".")[-1])>=5:
         require("hub_update.py" in items,"manifest_missing_updater")
+    receipt = core_receipt(upstream)
+    if receipt["version"] != "2.6.4":
+        items[CORE_RECEIPT] = upstream / CORE_RECEIPT
     for name in plan.runtime_files():
         path = upstream/name
-        require(digest(path) == ET[name], "expected_original_linux_amd64_v2.6.4")
+        require(digest(path) == receipt["hashes"][name], "unexpected_runtime_component")
         items[name] = path
     return items
 
@@ -563,19 +596,27 @@ def database_schema(plan):
         return row[0]
 
 
-def change(plan, command, selected=None):
+def change(plan, command, selected=None, *, expected_schema=None):
     current=verify_site(plan)
     if selected:
         require(selected!=current,"same_release")
-    prior_schema=database_schema(plan)
-    if command=="rollback" and selected and prior_schema>=3:
-        v=(selected/"VERSION").read_text().strip()
-        require(re.fullmatch(r"0\.11\.[0-9]{1,3}",v) and int(v.split(".")[-1])>=4,"rollback_requires_preupgrade_database_backup")
     # The active release may have stopped working after a successful upgrade.
     # Still verify ownership, stop all writers and back up before switching.
     if command!="rollback":
         probe(plan)
     stop(plan)
+    # et-rooms owns an EXCLUSIVE SQLite lock for its entire lifetime. Read
+    # the actual schema only after all writers have stopped, before swapping.
+    try:
+        prior_schema=database_schema(plan)
+        if expected_schema is not None:
+            require(prior_schema==expected_schema,"update_manual_schema_upgrade_required")
+        if command=="rollback" and selected and prior_schema>=3:
+            v=(selected/"VERSION").read_text().strip()
+            require(re.fullmatch(r"0\.11\.[0-9]{1,3}",v) and int(v.split(".")[-1])>=4,"rollback_requires_preupgrade_database_backup")
+    except BaseException:
+        start(plan)
+        raise
     try:
         backup(plan)
         if selected:
@@ -626,19 +667,19 @@ def rotate(plan, cert, key):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version="EasyTier Orbit "+VERSION)
-    parser.add_argument("action",choices=["plan","check","install","status","relay-status","backup","upgrade","rollback","recover","renew","update-status","update-check","update-enable","update-disable","update-now","update-tick","update-panel"])
+    parser.add_argument("action",choices=["plan","check","install","status","relay-status","backup","upgrade","rollback","recover","renew","update-status","update-tick","update-panel"])
     parser.add_argument("--config",type=Path,help="hub or protected relay JSON profile")
     parser.add_argument("--upstream",type=Path,default=Path("/opt/easytier"),help="original EasyTier 2.6.4 binary directory")
     parser.add_argument("--cert",type=Path,help="TLS fullchain PEM")
     parser.add_argument("--key",type=Path,help="TLS private key PEM, mode 0600")
     parser.add_argument("--apply",action="store_true",help="explicitly perform state changes")
-    parser.add_argument("--preview",action="store_true",help="opt in to signed preview updates")
     args=parser.parse_args()
     action=args.action
     initial=action in ("plan","check","install")
     require(initial==bool(args.config),"config_only_for_plan_check_install")
-    require(action in ("plan","check","status","relay-status","update-status","update-check") or args.apply,"explicit_apply_required")
-    require(not args.preview or action in ("update-enable","update-check","update-now"),"preview_update_only")
+    require(action in ("plan","check","status","relay-status","update-status") or args.apply,"explicit_apply_required")
+    if action=="update-tick":
+        require(bool(os.getenv("INVOCATION_ID")) and SRC==LINK.resolve(), "update_timer_only")
     if action=="plan":
         plan=load(args.config)
         print("Role",plan.conf["role"])
@@ -673,7 +714,7 @@ def main():
             current=verify_site(plan)
             if action.startswith("update-"):
                 import hub_update
-                hub_update.execute(plan,current,action,args.preview)
+                hub_update.execute(plan,current,action)
             elif action=="status":
                 probe(plan)
                 print("[Orbit] PASS status",plan.conf["role"],current.name)

@@ -117,7 +117,7 @@ try {
     const servers = ['game', 'team'].map((name, i) => ({
       name: i ? '朋友小队' : '周末游戏',
       device: 'https://' + name + '.example.test',
-      admin: '',
+      admin: i ? 'https://admin.team.example.test' : '',
       active: true,
     }))
     localStorage.setItem('orbit.servers.v1', JSON.stringify({ servers, remember: true }))
@@ -142,6 +142,15 @@ try {
           window.tray = JSON.parse(JSON.stringify(args))
           return
         }
+        if (cmd === 'admin') {
+          if (args.path === 'remembered') return { status: 200, data: { remembered: false } }
+          if (args.path === 'login') return { status: 200, data: { owner: false } }
+          if (args.path === 'settings')
+            return { status: 200, data: { subnet_pool: '10.63.0.0/16', subnet_avoidance: true } }
+          if (args.path === 'rooms' && args.method === 'POST')
+            return { status: 409, data: { error: 'subnet_pool_conflict' } }
+          if (args.path === 'rooms' || args.path === 'devices') return { status: 200, data: [] }
+        }
         if (cmd === 'network_check') {
           window.calls.push([cmd, args])
           return {
@@ -164,7 +173,7 @@ try {
             { hostname: 'Aurora', connection: 'relay', relay_index: 2, link_latency_ms: 28.2 },
             { hostname: 'Rin' },
           ].map((m, i) => ({ role: 'member', online: true, virtual_ip: prefix + (i + 1), ...m }))
-          return {
+          const data = {
             status: 'approved',
             device_id: 'fixture',
             hostname: 'Orbit',
@@ -178,7 +187,7 @@ try {
                 type: 'game',
                 role: 'owner',
                 cover: 'forest',
-                instance_id: 'fixture',
+                instance_id: second ? 'fixture-team' : 'fixture-game',
                 virtual_ip: prefix + '1',
                 online_members: 4,
                 latency_ms: 0.4,
@@ -186,6 +195,14 @@ try {
               },
             ],
           }
+          if (second && window.protection) {
+            data.rooms.push({
+              ...data.rooms[0], name: '正常房间', room_id: 'unaffected', instance_id: 'stable',
+              virtual_ip: '10.63.42.1', latency_ms: 17,
+            })
+            Object.assign(data.rooms[0], window.protection)
+          }
+          return data
         }
         throw Error('unsupported test command')
       },
@@ -232,7 +249,10 @@ try {
     /匹配 2 \/ 2 个房间地址.*未发现重叠.*可访问/s,
   )
   assert.deepEqual(await checks(), [
-    ['network_check', { base: 'https://team.example.test', rooms: ['10.42.2.1', '10.63.3.1'] }],
+    ['network_check', { base: 'https://team.example.test', rooms: [
+      { virtual_ip: '10.42.2.1', instance_id: 'fixture-game' },
+      { virtual_ip: '10.63.3.1', instance_id: 'fixture-team' },
+    ] }],
   ])
   await snap('network-check-09')
   await page.setViewportSize({ width: 810, height: 568 })
@@ -246,6 +266,41 @@ try {
   )
   await page.keyboard.press('Escape')
   pass('on_demand_check_only_uses_selected_endpoint_and_expected_ips')
+  const refresh = async (value) => {
+    await page.evaluate((patch) => { window.protection = patch }, value)
+    await page.getByTitle('刷新房间').click()
+  }
+  const first = id('room').first()
+  const notice = id('network-notice')
+  await refresh({ status: 'network_conflict', conflict_reason: 'route', conflict_adapter: 'VPN-Demo' })
+  await notice.waitFor()
+  assert.match(await notice.innerText(), /10\.63\.3\.0\/24.*VPN-Demo.*路由冲突.*自动重试/)
+  assert.doesNotMatch(await first.innerText(), /已连接| ms/)
+  assert.match(await id('room').nth(1).innerText(), /正常房间.*已连接.*17 ms/s)
+  await page.getByText('1 个房间已连接', { exact: true }).waitFor()
+  assert.doesNotMatch(await page.evaluate(() => localStorage.getItem('orbit.servers.v1')), /VPN-Demo/)
+  await page.locator('.toast').waitFor({ state: 'hidden' })
+  await snap('room-network-protection')
+  await first.getByTestId('detail').click()
+  await id('members').getByText(/VPN-Demo/).waitFor()
+  assert.equal(await id('member-link').count(), 0)
+  await page.keyboard.press('Escape')
+  await refresh({ status: 'network_unverified' })
+  await notice.filter({ hasText: '无法核实本机网络' }).waitFor()
+  assert.doesNotMatch(await first.innerText(), /已连接| ms|VPN-Demo/)
+  await refresh({ status: 'network_conflict', conflict_reason: 'ip', legacy_paused: true, enabled: false })
+  await notice.filter({ hasText: /占用房间地址 10\.63\.3\.1.*手动开启/ }).waitFor()
+  assert.doesNotMatch(await notice.innerText(), /自动重试/)
+  assert.equal(await first.getByRole('switch').getAttribute('aria-checked'), 'false')
+  assert.ok(await first.getByRole('switch').isEnabled())
+  await page.setViewportSize({ width: 660, height: 480 })
+  assert.ok(await first.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await page.setViewportSize({ width: 810, height: 568 })
+  await refresh({ status: 'running' })
+  await page.getByText('2 个房间已连接', { exact: true }).waitFor()
+  assert.equal(await notice.count(), 0)
+  await refresh(null)
+  pass('only_conflicted_room_pauses_stale_telemetry_hidden_and_legacy_retry_is_manual')
   await fire('stop', latest, 1)
   await page.waitForFunction(() => !window.tray.rows[1].active)
   const state = await page.evaluate(() => ({
@@ -260,6 +315,16 @@ try {
   )
   assert.equal(state.tray.rows[0].state, 'online')
   pass('tray_ignores_stale_items_and_disconnects_only_the_selected_server')
+  await click('admin-tab')
+  await id('admin-password').fill('offline-fixture')
+  await click('admin-login')
+  await click('room-create')
+  assert.match(await id('subnet-hint').innerText(), /自动避开此电脑.*序号.*不更改已有房间/)
+  await id('room-name').fill('避让测试')
+  await click('room-save')
+  await page.locator('dialog[open] [role="alert"]').filter({ hasText: /剩余网段.*更换默认网段池/ }).waitFor()
+  assert.ok(await id('room-save').isEnabled())
+  pass('native_room_creation_avoidance_scope_and_exhausted_pool_error')
 } finally {
   await browser.close()
 }

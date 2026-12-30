@@ -20,6 +20,9 @@ export type Room = {
   virtual_ip: string
   role: string
   status: string
+  conflict_reason?: 'ip' | 'subnet' | 'route' | 'other_room' | 'interface'
+  conflict_adapter?: string
+  legacy_paused?: boolean
   enabled: boolean
   room_enabled: boolean
   online_members: number
@@ -117,16 +120,18 @@ export type ServiceMode = {
 }
 export const serviceMode = (enabled: boolean | null = null) =>
   invoke<ServiceMode>('service_mode', { enabled })
+export type UpdateChannel = 'stable' | 'preview'
 export type UpdateAction = 'status' | 'check' | 'download' | 'install'
 export type UpdateStatus = {
+  github?: boolean
   configured: boolean
   version: string | null
   ready: boolean
   bytes: number
 }
-export async function update(action: UpdateAction): Promise<UpdateStatus> {
+export async function update(action: UpdateAction, channel: UpdateChannel): Promise<UpdateStatus> {
   if (import.meta.env.MODE === 'showcase' && demo) return (await import('./sample')).update(action)
-  return invoke('orbit_update', { action })
+  return invoke('orbit_update', { action, channel })
 }
 export async function saveDiagnostics(report: string): Promise<string> {
   if (import.meta.env.MODE === 'showcase' && demo) {
@@ -203,7 +208,10 @@ const messages: Record<string, string> = {
   update_network: '暂时无法连接更新源，请检查网络后重试。',
   update_invalid: '更新校验未通过，已停止更新。请联系发布者。',
   update_busy: '已有更新任务正在进行，请稍后再试。',
-  update_install: '无法启动安装程序，请重新下载或手动安装。',
+  update_install: '无法更新程序，请确认安装目录完整、磁盘空间充足，并关闭其他安装程序。',
+  update_connected: '请先断开所有服务器，客户端会保留连接设置。',
+  update_rollback: '新版启动检查未通过，已恢复更新前的文件。',
+  update_recovery: '部分文件恢复失败。请保留安装目录中的 .orbit-previous 备份，退出后手动修复。',
 }
 export const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
 export const message = (e: unknown) => messages[reason(e)] || '操作未完成，请稍后重试。'

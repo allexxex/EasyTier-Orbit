@@ -426,12 +426,13 @@ fn decode(input: &[u8], central: &[u8], index: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn unpack(bytes: &[u8], release: &Release) -> Result<[Vec<u8>; 3]> {
-    check_choice(release)?;
-    if bytes.len() as u64 != release.size
-        || bytes.len() < 22
-        || format!("{:x}", Sha256::digest(bytes)) != release.digest
-    {
+// Shared bounded ZIP32 structural checks for both release formats. The
+// caller maps byte-string names to its own fixed list of allowed files.
+pub(crate) fn visit_zip(
+    bytes: &[u8],
+    mut visit: impl FnMut(&[u8], &[u8], &[u8]) -> Result<()>,
+) -> Result<()> {
+    if bytes.len() < 22 {
         return Err(INVALID.into());
     }
     let (body, end) = bytes.split_at(bytes.len() - 22);
@@ -447,7 +448,6 @@ pub(crate) fn unpack(bytes: &[u8], release: &Release) -> Result<[Vec<u8>; 3]> {
     if directory.len() != dword(end, 12) {
         return Err(INVALID.into());
     }
-    let mut out = [Vec::new(), Vec::new(), Vec::new()];
     for _ in 0..entries {
         let h = take(&mut directory, 46)?;
         let offset = dword(end, 16) - local.len();
@@ -470,9 +470,27 @@ pub(crate) fn unpack(bytes: &[u8], release: &Release) -> Result<[Vec<u8>; 3]> {
         }
         take(&mut local, word(l, 28))?;
         let packed = take(&mut local, dword(h, 20))?;
+        visit(name, packed, h)?;
+    }
+    if !directory.is_empty() || !local.is_empty() {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn unpack(bytes: &[u8], release: &Release) -> Result<[Vec<u8>; 3]> {
+    check_choice(release)?;
+    if bytes.len() as u64 != release.size
+        || bytes.len() < 22
+        || format!("{:x}", Sha256::digest(bytes)) != release.digest
+    {
+        return Err(INVALID.into());
+    }
+    let mut out = [Vec::new(), Vec::new(), Vec::new()];
+    visit_zip(bytes, |name, packed, h| {
         let leaf = name.strip_prefix(ROOT.as_bytes()).ok_or(INVALID)?;
         if leaf.is_empty() && packed.is_empty() && dword(h, 24) == 0 {
-            continue;
+            return Ok(());
         }
         if !leaf
             .iter()
@@ -487,16 +505,15 @@ pub(crate) fn unpack(bytes: &[u8], release: &Release) -> Result<[Vec<u8>; 3]> {
             .iter()
             .position(|f| leaf.eq_ignore_ascii_case(f.as_bytes()))
         else {
-            continue;
+            return Ok(());
         };
         if leaf != FILES[i].as_bytes() || !out[i].is_empty() || word(h, 10) != 8 {
             return Err(INVALID.into());
         }
         out[i] = decode(packed, h, i)?;
-    }
-    if !directory.is_empty()
-        || !local.is_empty()
-        || out[0].is_empty()
+        Ok(())
+    })?;
+    if out[0].is_empty()
         || out[2].is_empty()
         || (out[1].is_empty() && !crate::versions::no_packet_version(&release.version))
     {
@@ -506,7 +523,7 @@ pub(crate) fn unpack(bytes: &[u8], release: &Release) -> Result<[Vec<u8>; 3]> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::{fs, io::Write, path::PathBuf};
@@ -639,6 +656,9 @@ mod tests {
     }
 
     fn mock_zip(names: &[&str]) -> Vec<u8> {
+        fixture_zip(ROOT, names)
+    }
+    pub(crate) fn fixture_zip(root: &str, names: &[&str]) -> Vec<u8> {
         let mut local = Vec::new();
         let mut central = Vec::new();
         for &leaf in names {
@@ -656,7 +676,7 @@ mod tests {
                 flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
             writer.write_all(&pe).unwrap();
             let data = writer.finish().unwrap();
-            let name = format!("{ROOT}{leaf}");
+            let name = format!("{root}{leaf}");
             let mut h = [0; 30];
             h[..4].copy_from_slice(b"PK\x03\x04");
             h[8] = 8;

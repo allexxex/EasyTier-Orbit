@@ -375,6 +375,8 @@ onBeforeUnmount(() => {
           v-if="tab === 'rooms'"
           :device-origin="device"
           :admin-origin="base"
+          :subnet-avoidance="details.settings.subnet_avoidance === true"
+          :failure="error"
           @notify="emit('notify', $event)"
           :rooms="details.rooms"
           :devices="details.devices"

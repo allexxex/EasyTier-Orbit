@@ -127,6 +127,7 @@ try {
   await capture('admin-rooms')
   pass('native_login_and_rooms')
   await click('room-create')
+  assert.match(await id('subnet-hint').innerText(), /不支持自动避让/)
   await id('room-name').fill('桌面房间测试')
   await click('room-save')
   const added = id('admin-room').filter({ hasText: '桌面房间测试' })

@@ -135,3 +135,114 @@ def resolve(source, work, plan):
         return output
     except (OSError, BadZipFile, RuntimeError, ValueError) as error:
         raise Problem("cannot_read_or_stage_upstream") from error
+
+
+# Shared with the standalone updater. Only published GitHub release assets are
+# accepted. The control plane supplies no URL, executable, version or checksum.
+CORE_API = "https://api.github.com/repos/EasyTier/EasyTier/releases/latest"
+CORE_BASE = "https://github.com/EasyTier/EasyTier/releases/download/"
+CORE_PIN = "5778924eea15fc83f5019cbc26f578bb7d20e9e597c9306244d3561304b1329f"
+CORE_LIMIT = 64 * 1024 * 1024
+RELAY_PRODUCT = "easytier-orbit-relay-linux-amd64"
+
+
+def core_number(value):
+    import re
+    require(isinstance(value, str) and (value == "2.6.4" or
+            re.fullmatch(r"2\.7\.(?:[2-9]|[1-9][0-9]{1,2})", value)), "unsupported_core_version")
+    return tuple(map(int, value.split(".")))
+
+
+def core_candidate(installed):
+    import hub_update as signed
+    import re
+    current = core_number(installed)
+    row = signed.exact_json(signed.download(CORE_API, 2 * 1024**2), 2 * 1024**2)
+    require(isinstance(row, dict) and row.get("draft") is False and row.get("prerelease") is False
+            and isinstance(row.get("tag_name"), str), "core_invalid_catalog")
+    tag = row["tag_name"]
+    if not re.fullmatch(r"v2\.7\.(?:[2-9]|[1-9][0-9]{1,2})", tag):
+        # Never jump across an untested protocol boundary. A fresh 2.6.4
+        # install can still move to the verified baseline after 2.8 ships.
+        if current < (2, 7, 2) and re.fullmatch(r"v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", tag) and tuple(map(int,tag[1:].split("."))) > (2, 7, 2):
+            return {"version":"2.7.2", "archive":"easytier-linux-x86_64-v2.7.2.zip",
+                    "bytes":32181435, "sha256":CORE_PIN}
+        return None
+    if core_number(tag[1:]) <= current:
+        return None
+    name = f"easytier-linux-x86_64-{tag}.zip"
+    require(isinstance(row.get("assets"),list), "core_invalid_catalog")
+    matches = [a for a in row["assets"] if isinstance(a,dict) and a.get("name") == name]
+    require(len(matches) == 1, "core_missing_archive")
+    asset = matches[0]
+    require(asset.get("state") == "uploaded" and asset.get("browser_download_url") == CORE_BASE + tag + "/" + name
+            and type(asset.get("size")) is int and 0 < asset["size"] <= CORE_LIMIT
+            and isinstance(asset.get("digest"), str) and re.fullmatch("sha256:[a-f0-9]{64}",asset["digest"]),
+            "core_invalid_asset")
+    digest = asset["digest"][7:]
+    if tag == "v2.7.2":
+        require(digest == CORE_PIN and asset["size"] == 32181435, "core_baseline_changed")
+    return {"version":tag[1:],"archive":name,"bytes":asset["size"],"sha256":digest}
+
+
+def core_download(manifest, names):
+    import hub_update as signed
+    v = manifest["version"]
+    require(core_number(v) >= (2, 7, 2) and manifest["archive"] == f"easytier-linux-x86_64-v{v}.zip"
+            and 0 < manifest["bytes"] <= CORE_LIMIT and names and set(names) <= ET.keys(),
+            "core_invalid_asset")
+    data = signed.download(CORE_BASE + "v" + v + "/" + manifest["archive"], manifest["bytes"], manifest["bytes"])
+    require(len(data) == manifest["bytes"] and sha256(data).hexdigest() == manifest["sha256"]
+            and (v != "2.7.2" or manifest["sha256"] == CORE_PIN), "core_digest_mismatch")
+    result = {}
+    try:
+        with ZipFile(BytesIO(data)) as archive:
+            require(len(archive.infolist()) <= 64, "core_invalid_archive")
+            for name in names:
+                found = [e for e in archive.infolist() if e.filename == PREFIX + name]
+                require(len(found) == 1 and stat.S_ISREG(found[0].external_attr >> 16)
+                        and 20 <= found[0].file_size <= 32 * 1024**2, "core_invalid_archive")
+                image = archive.read(found[0])
+                require(image.startswith(b"\x7fELF\x02\x01") and image[18:20] == b"\x3e\x00",
+                        "core_invalid_architecture")
+                result[name] = image
+    except (BadZipFile, RuntimeError, OSError, ValueError) as exc:
+        raise Problem("core_invalid_archive") from exc
+    return result
+
+
+def relay_candidate(installed, channel):
+    import hub_update as signed
+    import re
+    catalog = signed.download(signed.API, 2 * 1024**2)
+    selected = signed.choose_release(catalog, installed, channel, relay=True)
+    if not selected:
+        return None
+    v, published = selected
+    raw = signed.download(signed.BASE + "v" + v + "/relay-update.json",8192)
+    envelope = signed.exact_json(raw,8192)
+    require(isinstance(envelope,dict) and set(envelope) == {"payload","signature"}
+            and isinstance(envelope["payload"],str) and isinstance(envelope["signature"],str),
+            "relay_invalid_manifest")
+    payload = envelope["payload"].encode("utf8")
+    signed.verify_signature(payload,envelope["signature"],signed.PUBLIC_KEY)
+    m = signed.exact_json(payload,4096)
+    require(isinstance(m,dict) and set(m) == {"product","version","channel","archive","bytes","sha256"}
+            and m["product"] == RELAY_PRODUCT and m["version"] == v and m["channel"] == published
+            and m["archive"] == f"et-orbit-node-{v}-linux-amd64.tar.gz"
+            and type(m["bytes"]) is int and 0 < m["bytes"] <= 8 * 1024**2
+            and isinstance(m["sha256"],str) and re.fullmatch("[a-f0-9]{64}",m["sha256"]),
+            "relay_invalid_manifest")
+    return m
+
+
+def relay_download(manifest):
+    import hub_update as signed
+    v = manifest["version"]
+    signed.version(v)
+    require(manifest["archive"] == f"et-orbit-node-{v}-linux-amd64.tar.gz"
+            and 0 < manifest["bytes"] <= 8 * 1024**2, "relay_invalid_manifest")
+    data = signed.download(signed.BASE + "v" + v + "/" + manifest["archive"],manifest["bytes"],manifest["bytes"])
+    require(len(data) == manifest["bytes"] and sha256(data).hexdigest() == manifest["sha256"],
+            "relay_digest_mismatch")
+    return data

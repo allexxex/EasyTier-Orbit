@@ -56,6 +56,8 @@ struct Room {
     device_id: String,
     room_id: String,
     instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network_allowed: Option<bool>,
     name: String,
     r#type: String,
     cover: String,

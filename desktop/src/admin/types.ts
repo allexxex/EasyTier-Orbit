@@ -51,7 +51,8 @@ export type AdminRoom = {
 }
 export type Audit = { id: number; at: string; actor: string; action: string; target: string }
 export type Settings = {
-  hub_update?: { panel_available?: boolean; version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number }
+  hub_update?: { panel_available?: boolean; version: string; enabled: boolean; channel: "stable" | "preview"; result: string; available?: string; checked_at?: number; core_version?: string; core_available?: string; core_result?: string }
+  relay_update?: { enabled: boolean; channel: "stable" | "preview"; busy: boolean; nodes: { bound: boolean; online: boolean }[] }
   relay_maintenance?: string[]
   relay_maintenance_revision?: string
   relay_status?: RelayObservation[]
@@ -59,6 +60,7 @@ export type Settings = {
   peers: string[]
   relay_transport?: 'dual' | 'tcp'
   subnet_pool: string
+  subnet_avoidance?: boolean
   lab: boolean
   config_server: string
   ttl_seconds: number
@@ -113,6 +115,10 @@ export const errors: Record<string, string> = {
   registration_password_length_6_to_72_bytes: '报到密码应为 6 到 72 字节，且不能全为空格',
   relay_pool_exhausted: '中继预留网络名已用完',
   subnet_pool_exhausted: '没有可用网段，请修改默认网段池',
+  subnet_pool_conflict: '剩余网段均与本机网络冲突，请更换默认网段池。',
+  subnet_pool_changed: '网段池已更改，请刷新后重试。',
+  invalid_subnet_avoidance: '网段避让信息无效，请刷新后重试。',
+  network_check_failed: '无法读取本机网络，已取消创建房间。请运行一键自检后重试。',
   revocation_pending: '原凭证正在撤销，请稍后再分配',
   internal_error: '服务暂时不可用，请稍后重试',
 }

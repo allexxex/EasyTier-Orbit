@@ -202,6 +202,7 @@ async function verifyOfflineInvites() {
   step = 'offline code-only creation and invitation'
   const name = '免密邀请测试'
   await click('创建房间')
+  await modal.getByTestId('subnet-hint').filter({ hasText: /网页无法检查本机网络/ }).waitFor()
   await fill('房间名称', name)
   const toggle = modal.getByRole('switch', { name: '允许通过房间号加入' })
   assert.equal(await toggle.isChecked(), false)

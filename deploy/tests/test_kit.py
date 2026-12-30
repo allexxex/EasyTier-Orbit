@@ -33,7 +33,7 @@ class KitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             files = (pack.FILES - pack.BINARIES) | {
-                "Copy-Hub-Command.cmd", "Copy-Relay-Command.cmd", "quick.py", "standalone.py",
+                "Copy-Hub-Command.cmd", "Copy-Relay-Command.cmd", "quick.py", "standalone.py", "relay_update.py",
                 "START.zh-CN.txt", "INSTALL.zh-CN.md", "README.md", "LEGACY.zh-CN.md",
                 "hub.py", "hub.example.json", "promote.py", "upstream.py", "migrate.py", "hub_update.py"}
             for name in files:

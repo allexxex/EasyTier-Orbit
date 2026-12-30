@@ -21,6 +21,7 @@ import {
 import CertificatePanel from './CertificatePanel.vue'
 import AdminPassword from './AdminPassword.vue'
 import HubUpdatePanel from './HubUpdatePanel.vue'
+import RelayUpdatePanel from './RelayUpdatePanel.vue'
 import RelayInstaller from './RelayInstaller.vue'
 import {
   ui,
@@ -470,6 +471,7 @@ const logs = computed(() =>
       <CertificatePanel v-if="quick" />
       <AdminPassword v-if="quick" />
       <HubUpdatePanel v-if="quick && ui.settings?.hub_update" :status="ui.settings.hub_update" :owner="ui.owner" />
+      <RelayUpdatePanel v-if="quick && ui.settings?.relay_update" :status="ui.settings.relay_update" :owner="ui.owner" />
       <section v-if="typeof registrationRequired === 'boolean'" class="panel pad stack">
         <div class="row">
           <h2>

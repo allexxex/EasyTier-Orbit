@@ -43,7 +43,8 @@ func (m *RelayTransport) UnmarshalJSON(raw []byte) error {
 // Only explicit overrides are saved. An unset peer list follows ROOMS_PEERS
 // for future rooms. Each room owns an immutable copy of the effective list.
 type roomDefaults struct {
-	DeviceURL        string `json:",omitempty"`
+	Fleet            *relayFleet `json:",omitempty"`
+	DeviceURL        string      `json:",omitempty"`
 	Pool             string
 	Peers            []string
 	Maintenance      []string       `json:",omitempty"`
@@ -148,7 +149,7 @@ func parsePool(raw string) (netip.Prefix, error) {
 	return netip.Prefix{}, bad("invalid_subnet_pool")
 }
 
-func allocateSubnet(raw string, taken map[string]bool) (string, error) {
+func allocateSubnet(raw string, taken map[string]bool, avoid *subnetAvoidance) (string, error) {
 	p, err := parsePool(raw)
 	if err != nil {
 		return "", err
@@ -156,14 +157,28 @@ func allocateSubnet(raw string, taken map[string]bool) (string, error) {
 	addr := p.Addr().As4()
 	base := binary.BigEndian.Uint32(addr[:])
 	count := uint32(1) << (24 - p.Bits())
+	// Recheck against the transactional snapshot. Never apply offsets to
+	// another pool if a second administrator changed it during creation.
+	if avoid != nil && avoid.pool != raw {
+		return "", &problem{409, "subnet_pool_changed"}
+	}
+	conflict := false
 	// Keep M1's first allocation at 10.84.1.0/24. Wrap around to the
 	// first block last, so even a pool containing a single /24 works.
 	for i := uint32(1); i <= count; i++ {
-		binary.BigEndian.PutUint32(addr[:], base+(i%count)*256)
+		offset := i % count
+		binary.BigEndian.PutUint32(addr[:], base+offset*256)
 		subnet := netip.PrefixFrom(netip.AddrFrom4(addr), 24).String()
 		if subnet != reservedSubnet && !taken[subnet] {
+			if avoid != nil && avoid.blocked[offset] {
+				conflict = true
+				continue
+			}
 			return subnet, nil
 		}
+	}
+	if conflict {
+		return "", &problem{409, "subnet_pool_conflict"}
 	}
 	return "", &problem{409, "subnet_pool_exhausted"}
 }
@@ -430,6 +445,16 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 				if err != nil {
 					return nil, err
 				}
+				if d.Fleet != nil && patch.Peers != nil {
+					current := relays(s.defaultPeers(st))
+					fleet := d.fleetCopy()
+					for endpoint := range fleet.Nodes {
+						if current.index[endpoint] == 0 || current.protocols["tcp://"+endpoint] == "" {
+							delete(fleet.Nodes, endpoint)
+						}
+					}
+					d.Fleet = &fleet
+				}
 				st.Settings[defaultsKey] = d
 			}
 			// Check the final pair inside the same transaction, even if the patch
@@ -455,6 +480,7 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 	}
 	return write(w, 200, object{
 		"peers": s.visiblePeers(st), "subnet_pool": st.subnetPool(), "relay_transport": s.relayTransport(st),
+		"subnet_avoidance":  true,
 		"relay_maintenance": maintenance, "relay_status": status,
 		"relay_maintenance_revision": s.maintenanceRevision(st),
 		"lab":                        s.opt.Lab, "config_server": config,
@@ -462,5 +488,6 @@ func (s *Service) settings(w http.ResponseWriter, req *http.Request) error {
 		"registration_password_required": st.registrationHash() != "",
 		"ttl_seconds":                    int64(s.opt.TTL.Seconds()),
 		"hub_update":                     s.hubUpdate(),
+		"relay_update":                   s.relayUpdateStatus(st, set, time.Now()),
 	})
 }

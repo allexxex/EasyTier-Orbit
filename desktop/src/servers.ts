@@ -1,6 +1,7 @@
 import { computed, reactive, ref } from 'vue'
 import { demo, origin, type Snapshot } from './api'
 import type { Fault } from './health'
+import { held } from './roomNetwork'
 
 const key = 'orbit.servers.v1'
 export const limit = 12
@@ -31,22 +32,21 @@ export type Server = ReturnType<typeof server>
 export const title = (s: Profile) =>
   s.name || (s.device || s.admin ? new URL(s.device || s.admin).host : '新服务器')
 export const connected = (s: Server) => s.active && !s.stale && !!s.data && s.data.status !== 'blocked'
-export const status = (s: Server) =>
-  s.resumePending ? '等待恢复' : s.stale
-    ? '正在重连'
-    : s.data?.status === 'blocked'
-      ? '受限'
-      : connected(s)
-        ? s.data?.rooms.length
-          ? s.data.rooms.length + ' 个房间'
-          : '等待分配'
-        : s.pending
-          ? '连接中'
-          : s.wantPass
-            ? '需要密码'
-            : !s.device
-              ? '仅管理'
-              : '未连接'
+export const pausedRooms = (s: Server) =>
+  connected(s) ? s.data?.rooms.filter(held).length ?? 0 : 0
+export function status(s: Server) {
+  if (s.resumePending) return '等待恢复'
+  if (s.stale) return '正在重连'
+  if (s.data?.status === 'blocked') return '受限'
+  if (connected(s)) {
+    const paused = pausedRooms(s)
+    if (paused) return paused + ' 个房间暂停连接'
+    return s.data?.rooms.length ? s.data.rooms.length + ' 个房间' : '等待分配'
+  }
+  if (s.pending) return '连接中'
+  if (s.wantPass) return '需要密码'
+  return s.device ? '未连接' : '仅管理'
+}
 export function reset(s: Server) {
   s.ticket++
   s.active = s.syncing = s.stale = s.replaceInvalid = s.wantPass = false

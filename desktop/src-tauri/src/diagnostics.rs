@@ -44,6 +44,8 @@ enum State {
     RelaySlow,
     RelayUnknown,
     RoomOffline,
+    NetworkConflict,
+    NetworkUnverified,
     Starting,
     Connected,
 }
@@ -100,6 +102,9 @@ mod tests {
             "servers":[{"state":"connected","latency_ms":null,"events":[{"state":"auth","age_s":142}]}]});
         let raw = safe.to_string();
         assert!(sanitize(&raw).is_ok());
+        for state in ["network_conflict", "network_unverified"] {
+            assert!(sanitize(&raw.replace("connected", state)).is_ok());
+        }
         for version in ["custom", "unknown", "2.7.3", "2.6.4"] {
             assert!(sanitize(&raw.replace("2.7.2", version)).is_ok());
         }

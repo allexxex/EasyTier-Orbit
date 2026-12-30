@@ -32,6 +32,9 @@ export const memberStates: Record<string, string> = {
   disabled: '已关闭',
   ip_mismatch: 'IP 异常',
   ip_unassigned: '等待虚拟地址',
+  network_pending: '等待设备检查网络',
+  network_conflict: '网络冲突',
+  network_unverified: '网络待核实',
   unknown: '状态未知',
 }
 export const running = (r: AdminRoom) => r.members.filter((m) => m.status === 'running').length

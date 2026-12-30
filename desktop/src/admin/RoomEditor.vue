@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { nextTick, onMounted, reactive, ref } from 'vue'
 import { Plus, Trash2, X } from '@lucide/vue'
 import type { AdminRoom, Mutation, Kind, Port } from './types'
 import { cover, covers, kinds } from './RoomModel'
 
-const props = defineProps<{ room?: AdminRoom; busy: boolean; mutate: Mutation }>()
+const props = defineProps<{
+  room?: AdminRoom
+  busy: boolean
+  mutate: Mutation
+  subnetAvoidance: boolean
+  failure: string
+}>()
 const emit = defineEmits<{ close: [] }>()
 const modal = ref<HTMLDialogElement>()
 const error = ref('')
@@ -96,7 +102,10 @@ async function save() {
   })
   form.password = ''
   if (ok) emit('close')
-  else error.value = '保存失败，请检查房间配置或中继资源。'
+  else {
+    await nextTick()
+    error.value = props.failure || '保存失败，请检查房间配置或中继资源。'
+  }
 }
 </script>
 
@@ -161,6 +170,11 @@ async function save() {
             /></label>
           </div>
           <p>{{ hints[form.type] }}</p>
+          <p v-if="!original" data-testid="subnet-hint">
+            {{ subnetAvoidance
+              ? '自动避开此电脑已占用的网段。只向主控发送网段池内需跳过的序号，不更改已有房间。'
+              : '当前主控不支持自动避让。请确认网段池与成员的局域网和 VPN 网段不重叠。' }}
+          </p>
           <template v-if="form.type !== 'admin'">
             <div class="line divider">
               <span>允许通过房间号加入</span>

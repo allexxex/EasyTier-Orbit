@@ -249,6 +249,10 @@ func (st state) prepare(old state, now time.Time) {
 			continue
 		}
 		before, after := old.Rooms[prev.RoomID], st.Rooms[cur.RoomID]
+		// Re-enabling a room or replacing an instance requires a fresh check.
+		if !st.eligible(cur, now) || cur.InstanceID != prev.InstanceID || cur.IP != prev.IP {
+			cur.GuardIP = ""
+		}
 		end := after.Expires
 		shortened := end != nil && prev.Deadline.After(*end)
 		identityChanged := old.identity(prev) != st.identity(cur)

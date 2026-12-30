@@ -8,6 +8,7 @@ const emit = defineEmits<{ dismiss: [] }>()
 type Ticket = { code: string; expires_at: string; device_url: string }
 type Profile = { role: string; local_relay: string; relays: { id: string; endpoint: string }[] }
 const port = ref(21010)
+const managed = ref(true)
 const error = ref('')
 const ticket = ref<Ticket>()
 const downloaded = ref('')
@@ -22,7 +23,7 @@ function reset() {
   downloaded.value = ''
   error.value = ''
 }
-watch([port, () => ui.settings?.device_url], reset)
+watch([port, managed, () => ui.settings?.device_url, () => ui.owner], reset)
 onMounted(() => window.addEventListener('pagehide', reset))
 onBeforeUnmount(() => {
   reset()
@@ -55,6 +56,7 @@ async function generate(action: 'relay-profile' | 'relay-code') {
     const response = await call<Ticket | Profile>(action, 'POST', {
       endpoint: props.endpoint,
       listen_port: port.value,
+      ...(ui.owner && ui.settings?.relay_update && managed.value ? { managed: true } : {}),
     })
     if (current !== revision || !ui.auth) return
     if (action === 'relay-code' && 'code' in response && /^[a-f0-9]{64}$/.test(response.code)) {
@@ -86,6 +88,17 @@ async function generate(action: 'relay-profile' | 'relay-code') {
 
 <template>
   <section class="installer stack" @keydown.esc.stop="!ui.busy && emit('dismiss')">
+    <template v-if="ui.owner && ui.settings?.relay_update">
+      <label class="row">
+        <input type="checkbox" v-model="managed" :disabled="ui.busy" data-testid="relay-managed" />
+        加入面板统一更新
+      </label>
+      <small v-if="managed">
+        需要新版中继安装器。请在 24 小时内完成首次连接，连接成功后旧的更新凭据即失效。
+        已安装的中继可下载新配置，在目标机运行新版 <code>bash /root/install-relay.sh --update</code> 导入。
+      </small>
+      <small v-else>仅生成兼容旧安装器的中继配置，不接入更新管理。</small>
+    </template>
     <div class="row flow">
       <label class="row">
         内部端口
@@ -139,6 +152,7 @@ async function generate(action: 'relay-profile' | 'relay-code') {
 }
 .installer p { font-size: 13px; }
 .installer label.row { display: flex; }
+.installer input[type=checkbox] { width: 17px; height: 17px; flex-shrink: 0; margin: 0; }
 .installer input[type=number] { width: 112px; margin: 0; }
 .installer input[readonly], code { font-family: Consolas, monospace; }
 code { color: var(--pale); overflow-wrap: anywhere; }

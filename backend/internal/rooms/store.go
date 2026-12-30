@@ -66,6 +66,7 @@ type Device struct {
 type device struct {
 	Device
 	AccessHash, WebHash     string
+	GuardHash               string `json:",omitempty"`
 	AdminHash               string `json:",omitempty"`
 	MustChangeAdminPassword bool   `json:",omitempty"`
 	Revision                uint64
@@ -81,6 +82,7 @@ type Membership struct {
 }
 type member struct {
 	Membership
+	GuardIP                  string `json:",omitempty"`
 	ConfigVersion            uint64 // Client-facing changes, independent of credential renewals.
 	CredentialID, PrivateKey string
 	Deadline                 time.Time

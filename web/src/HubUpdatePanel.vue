@@ -24,9 +24,15 @@ async function request(action:'check'|'apply'|'enable'|'disable'){
 </script>
 <template>
   <section class="panel pad stack" data-testid="hub-update-panel">
-    <h2><Settings2/>主控与 Web 自动更新</h2>
+    <h2><Settings2/>面板更新</h2>
+    <small>管理主控、Web 面板和本机 EasyTier 内核。中继在下方单独设置。</small>
     <p>当前版本 {{status.version}} · {{status.enabled?'自动更新开启':'自动更新关闭'}} · {{labels[status.result]||'等待检查'}}</p>
     <p v-if="status.available">可用新版本 {{status.available}}</p>
+    <p v-if="status.core_version || status.core_available || status.core_result">
+      内核 {{status.core_version || '待检查'}}
+      <template v-if="status.core_available"> · 可用 {{status.core_available}}</template>
+      <template v-else-if="status.core_result"> · {{labels[status.core_result] || '等待检查'}}</template>
+    </p>
     <small v-if="status.checked_at">最近检查 {{new Date(status.checked_at*1000).toLocaleString('zh-CN')}}</small>
     <p v-if="status.result==='failed'" class="danger">上次操作失败。下载或签名失败不会停止原主控。</p>
     <p v-if="!owner">只有服务器所有者可以修改更新设置。</p>
@@ -40,7 +46,7 @@ async function request(action:'check'|'apply'|'enable'|'disable'){
         <button v-if="status.enabled&&channel!==status.channel" class="btn" :disabled="pending||ui.busy" @click="request('enable')">保存更新通道</button>
       </div>
       <div v-if="confirm" class="stack">
-        <p>立即更新将重新检查签名和版本，并可能短暂重启本套主控和 Web 面板。原版 EasyTier 和独立中继不受影响。</p>
+        <p>校验通过后，主控、Web 面板及其内核可能短暂重启。本次操作不更新独立中继。</p>
         <div class="row"><button class="btn primary" :disabled="pending" @click="request('apply')" data-testid="hub-confirm">确认立即更新</button><button class="btn" @click="confirm=false">取消</button></div>
       </div>
       <small>自动更新按服务器本地 04:15 后检查，默认关闭；仅安装签名校验通过的新版本。</small>

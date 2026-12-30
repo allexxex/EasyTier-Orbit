@@ -235,10 +235,13 @@ func (s *Service) DeviceAPI() http.Handler {
 	mux := s.apiMux("device")
 	if s.opt.Quick {
 		mux.HandleFunc("POST /api/relay/claim", respond(s.redeemRelay))
+		mux.HandleFunc("POST /api/relay/heartbeat", respond(s.relayHeartbeat))
 	}
 	mux.HandleFunc("GET /invite", respond(invite))
 	mux.HandleFunc("POST /api/register", respond(s.register))
 	mux.HandleFunc("GET /api/my-rooms", respond(s.myRooms))
+	mux.HandleFunc("GET /api/network-guard", respond(s.networkGuard))
+	mux.HandleFunc("PUT /api/network-guard", respond(s.networkGuard))
 	mux.HandleFunc("PUT /api/my-rooms/{rid}", respond(s.toggle))
 	mux.HandleFunc("POST /api/join", respond(s.join))
 	return mux
@@ -250,6 +253,7 @@ func (s *Service) AdminAPI() http.Handler {
 	if s.opt.Quick {
 		mux.HandleFunc("POST /api/admin/password", s.adminCredential(s.changeAdminPassword))
 		mux.HandleFunc("POST /api/admin/hub-update", s.admin(s.requestHubUpdate))
+		mux.HandleFunc("POST /api/admin/relay-update", s.admin(s.requestRelayUpdate))
 		mux.HandleFunc("POST /api/admin/relay-profile", s.admin(s.exportRelay))
 		mux.HandleFunc("POST /api/admin/relay-code", s.admin(s.issueRelayCode))
 		s.certificateAPI(mux)

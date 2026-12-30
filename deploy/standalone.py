@@ -53,6 +53,7 @@ def options(argv):
     source.add_argument("--rollback", action="store_true", help="恢复上一次保存的中继配置")
     p.add_argument("--update", action="store_true", help="更新已安装中继配置，会重启本节点")
     p.add_argument("--code-file", type=Path, help="仅限 --claim，接入码文件（root，0600）")
+    p.add_argument("--origin", help="导入面板中继配置时使用的设备接入 HTTPS 地址")
     p.add_argument("--fingerprint", help="通过 IPv4 领取时，指定管理机终端给出的完整 SHA-256 证书指纹")
     p.add_argument("--port", type=int, help="覆盖内部 TCP 和 UDP 端口，默认采用面板值")
     p.add_argument("--rpc-port", type=int, help="本地回环 RPC 端口，默认 21112")
@@ -62,9 +63,12 @@ def options(argv):
     a = p.parse_args(argv)
     require(a.code_file is None or a.claim, "code_file_requires_claim")
     require(a.claim is None or a.claim and not a.offline, "claim_requires_https")
+    if a.origin is not None:
+        require(a.profile and not a.offline, "origin_requires_online_profile")
+        device_host(a.origin)
     if a.fingerprint is not None:
-        require(a.claim, "fingerprint_requires_claim")
-        a.fingerprint = claim_fingerprint(a.claim, a.fingerprint)
+        require(a.claim or a.origin, "fingerprint_requires_claim_or_origin")
+        a.fingerprint = claim_fingerprint(a.claim or a.origin, a.fingerprint)
     if a.port is not None:
         port(a.port)
     if a.rpc_port is not None:
@@ -122,7 +126,20 @@ def private_file(path, maximum=1024 * 1024):
 
 def parse(raw):
     require(0 < len(raw) <= 1024 * 1024, "invalid_relay_profile")
-    plan = Plan(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=ctl.unique))
+    spec = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=ctl.unique)
+    require(isinstance(spec, dict), "invalid_relay_profile")
+    # Keep node-specific control credentials out of all EasyTier configuration,
+    # service environments and previous profile generations.
+    update = None
+    if "update" in spec:
+        update = spec.pop("update")
+        require(type(update) is dict and set(update) == {"origin", "token"}
+                and isinstance(update["token"], str) and re.fullmatch("[0-9a-f]{64}", update["token"])
+                and isinstance(update["origin"], str), "invalid_relay_update_profile")
+        if update["origin"]:
+            device_host(update["origin"])
+    plan = Plan(spec)
+    plan.update = update
     require(not plan.hub, "expected_relay_profile")
     require(not any(r["endpoint"].startswith(("192.0.2.", "198.51.100.", "203.0.113."))
                     for r in plan.relays), "replace_documentation_addresses")
@@ -136,7 +153,9 @@ def configured(plan, a):
     # game traffic even when it happens to be the node's default RPC port.
     default_rpc = 21111 if (a.port or number) == DEFAULT_RPC else DEFAULT_RPC
     plan.local["rpc_port"] = a.rpc_port or plan.local.get("rpc_port", default_rpc)
-    return Plan(plan.conf)  # Recheck collisions and recalculate the bound sockets.
+    result = Plan(plan.conf)  # Recheck collisions and recalculate the bound sockets.
+    result.update = plan.update
+    return result
 
 
 def read_code(path):
@@ -167,7 +186,10 @@ def check_leaf(conn, fingerprint):
     return leaf
 
 
-def claim(origin, code, fingerprint=None):
+def device_post(origin, path, body, fingerprint=None, token=None):
+    require((path == "/api/relay/claim" and token is None) or
+            (path == "/api/relay/heartbeat" and isinstance(token, str) and re.fullmatch("[a-f0-9]{64}", token)),
+            "invalid_device_request")
     host = device_host(origin)
     number = urlsplit(origin).port or 443
     if fingerprint is None:
@@ -192,14 +214,24 @@ def claim(origin, code, fingerprint=None):
     with closing(HTTPSConnection(host, number, timeout=15, context=tls)) as conn:
         if fingerprint is not None:
             check_leaf(conn, fingerprint)
-        conn.request("POST", "/api/relay/claim", body=json.dumps({"code": code}).encode(),
-                     headers={"Content-Type": "application/json", "Accept": "application/json"})
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if token is not None:
+            headers["Authorization"] = "Bearer " + token
+        conn.request("POST", path, body=json.dumps(body).encode(), headers=headers)
         response = conn.getresponse()
+        if token is not None:
+            require(response.status == 200 and response.headers.get_content_type() == "application/json",
+                    "relay_heartbeat_rejected")
+            return response.read(4097)
         require(response.status != 429, "claim_rate_limited")
         require(response.status != 403, "relay_code_expired_or_used")
         require(response.status == 200 and response.headers.get_content_type() == "application/json",
                 "claim_rejected")
-        return parse(response.read(1024 * 1024 + 1))
+        return response.read(1024 * 1024 + 1)
+
+
+def claim(origin, code, fingerprint=None):
+    return parse(device_post(origin, "/api/relay/claim", {"code": code}, fingerprint))
 
 
 def unit():
@@ -249,6 +281,10 @@ def environment(plan):
 
 
 def verified_files(where):
+    if where == OPT and os.path.lexists(ETC / "managed-core.json"):
+        import relay_update
+        relay_update.core_metadata(verify=True)
+        return
     for name in BINARIES:
         require(ctl.digest(where / name) == ET[name], "expected_original_linux_amd64_v2.6.4")
 
@@ -262,7 +298,7 @@ def read_generation(path):
     return plan
 
 
-def installed():
+def installed(*, verify_core=True):
     for directory in (ETC, OPT):
         require(directory.resolve(strict=True) == directory and directory.is_dir() and
                 directory.stat().st_uid == 0 and not directory.stat().st_mode & 0o022, DRIFT)
@@ -272,7 +308,8 @@ def installed():
     state = dict(s.split("=", 1) for s in result.stdout.splitlines() if "=" in s)
     require(state.get("FragmentPath") == str(UNIT) and state.get("DropInPaths") == ""
             and state.get("NeedDaemonReload") == "no", DRIFT)
-    verified_files(OPT)
+    if verify_core:
+        verified_files(OPT)
     target = ACTIVE.readlink()
     return target, read_generation(target)
 
@@ -423,6 +460,31 @@ def summary(plan):
     print("中继", plan.local["endpoint"], "→", plan.local["listen"], "TCP + UDP")
 
 
+def enrollment(plan, a, interactive):
+    if not plan.update:
+        require(not a.origin, "owner_update_profile_required")
+        return None
+    if a.offline:
+        print("离线安装跳过面板更新绑定。需要时请用所有者导出的新配置执行 --update。")
+        return None
+    # The claim host has already authenticated successfully. Never redirect
+    # that enrollment to an origin returned in the response.
+    origin = a.claim or a.origin or plan.update["origin"]
+    if interactive and not a.claim:
+        origin = ask("面板统一更新使用的设备 HTTPS 地址，留空且无默认值则跳过", origin)
+        if origin and re.fullmatch(r"[0-9.]+", device_host(origin)):
+            value = ask("自签证书需输入管理机完整 SHA-256 指纹，使用公共可信证书才直接回车")
+            if value:
+                a.fingerprint = claim_fingerprint(origin, value)
+    if not origin:
+        print("未提供设备 HTTPS 地址，跳过绑定。请用 --update --profile 和 --origin 接入面板更新。")
+        return None
+    device_host(origin)
+    print("此中继将主动连接设备入口，接受所有者在面板下发的签名版本检查和更新。")
+    return {"origin": origin, "token": plan.update["token"], "fingerprint": a.fingerprint,
+            "endpoint": plan.local["endpoint"]}
+
+
 def execute(a, interactive, before):
     if interactive:
         wizard(a)
@@ -451,9 +513,12 @@ def execute(a, interactive, before):
         device_host(a.claim)
         plan = None
         print("将从设备 HTTPS 入口领取配置。仅在确认后使用单次码，预检不会连接管理机。")
+    binding = None
     if plan:
         summary(plan)
-        if old and old.conf == plan.conf:
+        if not a.rollback:
+            binding = enrollment(plan, a, interactive)
+        if old and old.conf == plan.conf and not (binding and a.update):
             health(old)
             print("[Orbit] PASS already_installed_no_changes")
             print("[Orbit] PASS ready")
@@ -478,9 +543,10 @@ def execute(a, interactive, before):
     if a.claim:
         plan = claim(a.claim, read_code(a.code_file), a.fingerprint)
         recovery = Path("/root") / ("et-orbit-recovery-" + secrets.token_hex(8) + ".json")
-        ctl.save(recovery, plan.conf)
+        ctl.save(recovery, plan.conf | ({"update": plan.update} if plan.update else {}))
         print("若后续失败，请使用 --profile", recovery, "重试。成功后自动移除该临时配置。")
         plan = configured(plan, a)
+        binding = enrollment(plan, a, False)
         summary(plan)
     require(ctl.old() == before, "original_service_state_changed")
     if old and plan.conf != old.conf:
@@ -492,6 +558,11 @@ def execute(a, interactive, before):
     else:
         install(plan, images)
         print("[Orbit] PASS install")
+    if binding:
+        import relay_update
+        relay_update.enroll(binding)
+        print("[Orbit] PASS relay_update_agent_installed")
+        print("更新代理已安装。请在面板确认该节点上线，统一更新默认关闭。")
     if recovery:
         recovery.unlink()
     print("本机检查通过。请另外核验公网映射和对端互联。")

@@ -263,9 +263,10 @@ type edit struct {
 	Expires  json.RawMessage   `json:"expires_at"`
 	Services *[]policy.Service `json:"services"`
 	Rules    *[]policy.Rule    `json:"rules"`
+	Avoid    json.RawMessage   `json:"avoid_subnets"`
 }
 
-func (st state) newRoom() (room, error) {
+func (st state) newRoom(avoid *subnetAvoidance) (room, error) {
 	taken := map[string]bool{}
 	for _, retired := range st.RetiredInstances {
 		taken[retired.Subnet] = true
@@ -278,7 +279,7 @@ func (st state) newRoom() (room, error) {
 	for taken[code] {
 		code = newCode()
 	}
-	subnet, err := allocateSubnet(st.subnetPool(), taken)
+	subnet, err := allocateSubnet(st.subnetPool(), taken, avoid)
 	if err != nil {
 		return room{}, err
 	}
@@ -291,6 +292,17 @@ func (s *Service) editRoom(w http.ResponseWriter, req *http.Request) error {
 	}
 	id := req.PathValue("rid")
 	create := id == ""
+	var avoid *subnetAvoidance
+	if in.Avoid != nil {
+		if !create {
+			return bad("invalid_subnet_avoidance")
+		}
+		var err error
+		avoid, err = parseSubnetAvoidance(in.Avoid)
+		if err != nil {
+			return err
+		}
+	}
 	if in.CodeOnly != nil && *in.CodeOnly && in.Password != nil {
 		return bad("invalid_join_mode")
 	}
@@ -310,7 +322,7 @@ func (s *Service) editRoom(w http.ResponseWriter, req *http.Request) error {
 		var err error
 		action := "room.update"
 		if create {
-			r, err = st.newRoom()
+			r, err = st.newRoom(avoid)
 			if err == nil {
 				r.PeerURLs, err = s.newRoomPeers(st)
 			}

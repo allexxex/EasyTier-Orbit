@@ -228,7 +228,7 @@ const bucket = (status: string) =>
     ? '已运行'
     : ['offline', 'disabled'].includes(status)
       ? '离线或关闭'
-      : ['unknown', 'ip_mismatch', 'ip_unassigned'].includes(status)
+      : ['unknown', 'ip_mismatch', 'ip_unassigned', 'network_conflict', 'network_unverified'].includes(status)
         ? '异常或未知'
         : '处理中'
 const results = computed(() =>
@@ -288,6 +288,7 @@ const results = computed(() =>
             </label>
           </div>
           <small>{{ policies[form.type] }}</small>
+          <small v-if="!r" data-testid="subnet-hint">网页无法检查本机网络。请确认网段池 {{ ui.settings?.subnet_pool }} 与成员的局域网和 VPN 网段不重叠。</small>
           <label>
             到期时间
             <small>留空即永久有效</small>

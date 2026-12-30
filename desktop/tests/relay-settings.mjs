@@ -8,6 +8,7 @@ import { parse, compileScript } from 'vue/compiler-sfc'
 const read = (name) => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')
 const imports = {
   vue,
+  './HubUpdatePanel.vue': { default: 'hub-update-panel' },
   '@lucide/vue': Object.fromEntries(
     ['KeyRound', 'Network', 'Plus', 'RadioTower', 'Trash2', 'X'].map((k) => [k, 'i']),
   ),
@@ -65,6 +66,7 @@ const originalRooms = consoleCall(base, 'rooms', 'GET').data
 const calls = []
 const props = vue.reactive({
   settings: { ...initial, relay_transport: undefined },
+  owner: true,
   busy: false,
   relay: { pool_enabled: false },
   failure: '',

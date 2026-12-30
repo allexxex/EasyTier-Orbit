@@ -312,7 +312,7 @@ async function confirm() {
           修改报到密码
         </button>
       </section>
-      <HubUpdatePanel v-if="settings.hub_update" :status="settings.hub_update" :owner="owner" :busy="busy" :mutate="mutate" />
+      <HubUpdatePanel v-if="settings.hub_update" :status="settings.hub_update" :relays="settings.relay_update" />
         <section class="section-box">
         <h3><RadioTower />服务信息</h3>
         <dl>

@@ -43,8 +43,8 @@ const OLD: &str = "builtin";
 const BUNDLED: &str = "bundled";
 // Upstream full Windows development build, exact commit 2a1d058095a2dc265343efb611beaace529c5f2d.
 pub(crate) const BUNDLED_VERSION: &str = "2.7.2-nightly.20261228";
-const BUNDLED_CORE: &str = "5fe795afff7cca714dd34e853f218ae20bcd1c25cd41a047aaf74b9c32c42e09";
-const BUNDLED_TUN: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
+pub(crate) const BUNDLED_CORE: &str = "5fe795afff7cca714dd34e853f218ae20bcd1c25cd41a047aaf74b9c32c42e09";
+pub(crate) const BUNDLED_TUN: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
 const MAX_BUILDS: usize = 32;
 static STORE: Mutex<()> = Mutex::new(());
 static CHANGED: AtomicBool = AtomicBool::new(false);

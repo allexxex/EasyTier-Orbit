@@ -52,6 +52,7 @@ func loadMesh(pool []string) (relayMesh, error) {
 }
 
 type relaySpec struct {
+	Managed    bool   `json:"managed,omitempty"`
 	Endpoint   string `json:"endpoint"`
 	ListenPort int    `json:"listen_port"`
 }
@@ -68,10 +69,11 @@ type relayNode struct {
 }
 
 type relayProfile struct {
-	Role       string      `json:"role"`
-	LocalRelay string      `json:"local_relay"`
-	Relays     []relayNode `json:"relays"`
-	Backbone   relayMesh   `json:"backbone"`
+	Update     *relayEnrollment `json:"update,omitempty"`
+	Role       string           `json:"role"`
+	LocalRelay string           `json:"local_relay"`
+	Relays     []relayNode      `json:"relays"`
+	Backbone   relayMesh        `json:"backbone"`
 }
 
 const relayPort = 21010
@@ -144,8 +146,12 @@ func (s *Service) prepareRelay(w http.ResponseWriter, r *http.Request, issue boo
 func (s *Service) prepareRelayLocked(input relaySpec, issue bool, session string) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.sessionActive(session) {
+	grant, ok := s.getAdminSession(session)
+	if !ok || grant.Restricted {
 		return nil, unauthorized
+	}
+	if input.Managed && grant.DeviceID != "" {
+		return nil, forbidden
 	}
 	profile, err := s.relayProfile(input)
 	if err != nil {
@@ -155,7 +161,12 @@ func (s *Service) prepareRelayLocked(input relaySpec, issue bool, session string
 	if issue {
 		action = "relay.issue"
 	}
-	if err := s.persist(s.st, []event{{"admin", action, profile.LocalRelay}}); err != nil {
+	next := s.st
+	if !issue && input.Managed {
+		next = s.st.clone()
+		profile.Update = next.enrollRelay(input.Endpoint)
+	}
+	if err := s.persist(next, []event{{"admin", action, profile.LocalRelay}}); err != nil {
 		return nil, err
 	}
 	if !issue {
@@ -207,7 +218,12 @@ func (s *Service) consumeRelayTicket(hash string) (relayProfile, error) {
 	if err != nil {
 		return relayProfile{}, forbidden
 	}
-	if err := s.persist(s.st, []event{{"relay", "relay.claim", profile.LocalRelay}}); err != nil {
+	next := s.st
+	if ticket.Spec.Managed {
+		next = s.st.clone()
+		profile.Update = next.enrollRelay(ticket.Spec.Endpoint)
+	}
+	if err := s.persist(next, []event{{"relay", "relay.claim", profile.LocalRelay}}); err != nil {
 		return relayProfile{}, err
 	}
 	delete(s.tickets, hash)

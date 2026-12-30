@@ -123,10 +123,10 @@ func TestSettingsValidation(t *testing.T) {
 	if !reflect.DeepEqual(before, f.call(200, "GET", settingsPath, f.admin, nil)) {
 		t.Fatal("rejected patch partially changed settings")
 	}
-	if got, err := allocateSubnet("10.84.126.0/23", nil); err != nil || got != "10.84.127.0/24" {
+	if got, err := allocateSubnet("10.84.126.0/23", nil, nil); err != nil || got != "10.84.127.0/24" {
 		t.Fatal("reserved /24 assigned")
 	}
-	if _, err := allocateSubnet("10.84.126.0/23", map[string]bool{"10.84.127.0/24": true}); err == nil {
+	if _, err := allocateSubnet("10.84.126.0/23", map[string]bool{"10.84.127.0/24": true}, nil); err == nil {
 		t.Fatal("allocated reserved /24 when pool was exhausted")
 	}
 }

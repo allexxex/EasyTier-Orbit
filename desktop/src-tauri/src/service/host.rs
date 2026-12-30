@@ -12,7 +12,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -53,6 +53,8 @@ type Profiles = BTreeMap<String, Profile>;
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) guard: Option<String>,
     pub(super) id: String,
     pub(super) endpoint: String,
     pub(super) lease: String,
@@ -91,6 +93,7 @@ impl Profile {
             lease = format!("{:032x}", u128::from_le_bytes(bytes));
         }
         Ok(Self {
+            guard: None,
             id,
             endpoint,
             lease,
@@ -156,6 +159,7 @@ fn valid(profiles: &Profiles) -> bool {
     profiles.len() <= MAX_SERVERS
         && profiles.iter().all(|(base, p)| {
             valid_lease(&p.lease)
+                && p.guard.as_ref().is_none_or(|key| http::hex(key, 64))
                 && unique.insert(&p.lease)
                 && http::origin(base).as_ref() == Ok(base)
                 && http::uuid(&p.id)
@@ -816,6 +820,67 @@ impl Health {
     }
 }
 
+// Each origin refreshes independently. The worker must be able to retire
+// another job even if one hub is offline, or a TLS connection takes seconds.
+struct NetworkWatch {
+    profile: Profile,
+    ready: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for NetworkWatch {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn monitor(
+    runtime: &tokio::runtime::Runtime,
+    service: &Arc<super::Service>,
+    desired: &Profiles,
+    watches: &mut BTreeMap<String, NetworkWatch>,
+) {
+    watches.retain(|base, watch| desired.get(base) == Some(&watch.profile));
+    for (base, profile) in desired {
+        let Some(key) = profile.guard.as_ref() else {
+            continue;
+        };
+        if watches.contains_key(base) {
+            continue;
+        }
+        let origin = base.clone();
+        let device = profile.id.clone();
+        let pin = profile.pin.clone();
+        let key = key.clone();
+        let service = service.clone();
+        let ready = Arc::new(AtomicBool::new(false));
+        let checked = ready.clone();
+        let task = runtime.spawn(async move {
+            let mut state = super::guard::Checked::default();
+            loop {
+                let ok = match service.connection(&origin, pin.clone()) {
+                    Ok(connection) => service
+                        .networks
+                        .check_service(&mut state, &connection, &device, &key)
+                        .await
+                        .is_ok(),
+                    Err(_) => false,
+                };
+                checked.store(ok, Ordering::Release);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        watches.insert(
+            base.clone(),
+            NetworkWatch {
+                profile: profile.clone(),
+                ready,
+                task,
+            },
+        );
+    }
+}
+
 fn worker(h: SERVICE_STATUS_HANDLE) -> Result<()> {
     let runtime = paths()?.0.join("core");
     Engine::preflight(&runtime)?;
@@ -832,6 +897,15 @@ fn worker(h: SERVICE_STATUS_HANDLE) -> Result<()> {
         return Ok(());
     };
     let mut engines = BTreeMap::<String, Engine>::new();
+    let executor = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|_| FAILED)?;
+    let service = Arc::new(super::Service::default());
+    let mut watches = BTreeMap::new();
+    let mut revision_start = Instant::now();
+    monitor(&executor, &service, &desired, &mut watches);
     let mut health = Health::default();
     let mut previous = None;
     report(h, SERVICE_RUNNING, 0);
@@ -856,9 +930,20 @@ fn worker(h: SERVICE_STATUS_HANDLE) -> Result<()> {
             desired = replacement;
             prior = raw;
             engines.retain(|base, _| desired.contains_key(base));
+            monitor(&executor, &service, &desired, &mut watches);
+            revision_start = Instant::now();
             previous = None;
         }
+        let mut pending = 0u16;
         let failed = health.poll(Instant::now(), &desired, |base, p| {
+            if watches.get(base).is_some_and(|watch| {
+                !watch.ready.load(Ordering::Acquire) || watch.task.is_finished()
+            }) {
+                // Do not relaunch an unchecked profile after reboot. Existing
+                // jobs remain alive while their own hub is unavailable.
+                pending |= 1 << desired.keys().take_while(|s| s.as_str() < base).count();
+                return Ok(());
+            }
             p.ensure(
                 engines.entry(base.to_owned()).or_default(),
                 &runtime,
@@ -866,7 +951,10 @@ fn worker(h: SERVICE_STATUS_HANDLE) -> Result<()> {
                 base,
             )
         });
-        if previous != Some(failed) {
+        let failed = failed | pending;
+        if previous != Some(failed)
+            && (pending == 0 || revision_start.elapsed() >= Duration::from_secs(10))
+        {
             let value = applied(&receipt(&prior, std::process::id()), failed);
             if access_store(|| key.set_value("Applied", &value).map_err(|_| STORE.into()))?
                 .is_none()
@@ -1019,6 +1107,7 @@ mod tests {
         let id = "a3be2180-5490-4d12-83bc-01995e8b81c2";
         let mut p = Profiles::new();
         let profile = Profile {
+            guard: None,
             pin: None,
             id: id.into(),
             endpoint: format!("wss://config.example.test/{}", "a".repeat(30)),
@@ -1045,6 +1134,7 @@ mod tests {
     fn pinned_jobs_bind_to_one_origin_and_one_leaf() {
         let base = "https://192.0.2.22:3030";
         let original = Profile {
+            guard: None,
             id: "a3be2180-5490-4d12-83bc-01995e8b81c2".into(),
             endpoint: format!("wss://192.0.2.22:3030/{}", "a".repeat(30)),
             lease: "a".repeat(32),
@@ -1079,6 +1169,7 @@ mod tests {
     #[test]
     fn only_the_same_registration_reuses_a_job() {
         let original = Profile {
+            guard: None,
             pin: None,
             id: "a3be2180-5490-4d12-83bc-01995e8b81c2".into(),
             endpoint: format!("wss://config.example.test/{}", "a".repeat(30)),
@@ -1115,6 +1206,7 @@ mod tests {
                 (
                     format!("https://{s}.example.test"),
                     Profile {
+                        guard: None,
                         pin: None,
                         id: "a3be2180-5490-4d12-83bc-01995e8b81c2".into(),
                         endpoint: format!("wss://config.example.test/{}", s.repeat(30)),
