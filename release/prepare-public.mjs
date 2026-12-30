@@ -39,6 +39,18 @@ function manifest(bytes) {
   return m
 }
 
+function verifyComponent(bytes, m, product, archive, content, limit) {
+  const text = bytes.toString('utf8').trim()
+  const { payload, signature } = JSON.parse(text)
+  const expected = JSON.stringify({ product:'easytier-orbit-'+product, version:m.version,
+    channel:m.channel, archive, bytes:content.length, sha256:sha(content) })
+  check(content.length > 0 && content.length <= limit * 1024**2 && payload === expected
+    && JSON.stringify({ payload, signature }) === text && typeof signature === 'string'
+    && /^[0-9a-f]{128}$/.test(signature)
+    && verify(null, Buffer.from(payload), publicKey, Buffer.from(signature, 'hex')),
+    'Component signature mismatch: ' + archive)
+}
+
 // pack.py emits flat USTAR archives. Inspect the version and entry point in
 // memory, never extract paths or execute Python supplied by a candidate.
 function checkArchive(compressed, prefix, version, entry) {
@@ -118,6 +130,10 @@ function main(args) {
   const names = new Set(['EasyTier-Orbit-' + m.version + '-Lite-Setup-x64.exe',
     'EasyTier-Orbit-' + m.version + '-win-x64.zip', m.archive, 'hub-update.json',
     sourceName, 'THIRD-PARTY-NOTICES.zip'])
+  const nodeName = 'et-orbit-node-' + m.version + '-linux-amd64.tar.gz'
+  const windowsName = 'EasyTier-Orbit-' + m.version + '-win-x64.zip'
+  const managed = Number(m.version.split('.')[2]) >= 8
+  if (managed) for (const name of [nodeName, 'relay-update.json', 'windows-update.json']) names.add(name)
   const files = new Map()
   let relay
   for (const [name, expected] of checks) {
@@ -131,6 +147,14 @@ function main(args) {
   check(hub.length === m.bytes && sha(hub) === m.sha256, 'Linux archive differs from signed manifest')
   checkArchive(hub, m.archive.slice(0, -7), m.version, 'quick.py')
   check(sha(files.get(sourceName)) === sourceHash, 'Bundled core source mismatch')
+  if (managed) {
+    const node = files.get(nodeName)
+    verifyComponent(files.get('relay-update.json'), m, 'relay-linux-amd64', nodeName, node, 8)
+    verifyComponent(files.get('windows-update.json'), m, 'windows-x64', windowsName, files.get(windowsName), 96)
+    checkArchive(node, 'et-orbit-node-' + m.version, m.version, 'relay_update.py')
+    if (option) check(relay && relay.toString('utf8').split('\n# ORBIT_ARCHIVE_V1\n')[1]?.trim()
+      === node.toString('base64'), 'Installer does not match signed node')
+  }
   check(!option || relay, 'Missing verified install-relay.sh')
   const scriptsOutput = option && scriptsFor(m, relay)
   const ordered = [...names].sort((a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : 1)

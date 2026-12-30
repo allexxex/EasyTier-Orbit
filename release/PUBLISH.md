@@ -1,28 +1,19 @@
-# 准备 GitHub Release
+# GitHub 发布与审批
 
-以下流程适用于 v0.11.x 的签名候选包。构建请使用 [dev/0.11](https://github.com/allexxex/EasyTier-Orbit/tree/dev/0.11) 或对应的发布源码。
+使用 [dev/0.11 的构建工作流](https://github.com/allexxex/EasyTier-Orbit/blob/dev/0.11/.github/workflows/build.yml) 发布。普通推送和 PR 只做测试、构建。版本标签使用独立任务复核附件，等待人工批准后签名并发布。整个流程无需在聊天、命令行或仓库文件中填写发布私钥。
 
-仓库的 `scripts/` 提供主控和中继安装入口。GitHub Release 只放下载包、更新清单和许可材料。完整的离线安装脚本、Xshell 工具包及其校验清单继续由 `deploy/pack.py` 和 Actions 生成，单独保留。
+## 发布一个版本
 
-## 整理候选目录
+1. 核对客户端、主控、安装器、第三方清单和版本号。准备 release/v版本.md、release/title 和 release/channel。通道默认 preview，stable 只用于已确认的稳定版本。构建材料按 release/materials/collect.py 的说明生成。
+2. 推送开发分支，通过检查后从同一提交推送 v0.11.x 标签。确保 Actions 中的工作流来自该开发提交。已经发布的标签和文件保持不变。
+3. 在 [Actions](https://github.com/allexxex/EasyTier-Orbit/actions) 选中标签运行。核对提交、通道、测试结果、附件散列及签名步骤。确认无误后点击 **Review deployments**，选择 **orbit-release**，点击 **Approve and deploy**。不认识的提交或签名代码改动请拒绝。
+4. 签名任务读取受限环境中的 ORBIT_RELEASE_KEY，仅通过标准输入交给 Node.js 签名程序。三个清单均为 Ed25519 签名，分别绑定产品、版本、通道、归档名、长度及 SHA-256。Windows 自动更新使用与 Lite 内容一致的便携 ZIP。安装器自身没有 Authenticode 证书。
+5. 发布任务没有签名密钥。它先创建草稿，核对 GitHub 返回的全部文件哈希，再公开 Release，最后更新 main 的下载入口和两个 Raw 脚本。若仅发布任务中断，可以重新运行失败任务。发现同名附件内容不符时会停止，不覆盖旧文件。
 
-使用 Node.js 24。在可信的本地候选目录准备同一版本的全部附件、签名完成的 `hub-update.json` 和覆盖候选文件的 `SHA256SUMS`。清单每行依次写小写 SHA-256、两个空格和文件名，不包含清单本身。生成仓库脚本时还要把这一版的独立中继离线安装器 `install-relay.sh` 放入候选目录并列入清单。
+## 附件和密钥
 
-先建空的复核目录，例如 `../review`。在仓库根目录执行以下命令，两个输出子目录必须尚不存在。
+公开附件共 10 个。包含 Windows 安装版、便携版、Linux 主控和中继归档、三份更新清单、对应内核源码、第三方许可和 SHA256SUMS。独立脚本、Xshell 包及命令助手留在构建产物，不放入 Release。
 
-```sh
-node release/prepare-public.mjs ../candidate ../review/public --scripts
-```
+orbit-release 环境只允许 v0.11.* 标签，要求仓库所有者批准并禁止管理员跳过审批。允许同一账号提交和审批，方便单人维护。多人协作时应使用独立审核人。审批前须核对标签对应的工作流及签名程序，获批的工作流能够使用密钥。私钥备份应离线保管。不要将密钥改为普通仓库变量或写入日志。
 
-工具离线核验候选清单中的所有文件、更新清单的 Ed25519 签名、通道、部署格式 2、数据库版本 3、Linux 归档大小及哈希、包内版本和内置内核对应源码。它不读取私钥，不上传文件。签名覆盖 Linux 主控包，Windows 包和中继脚本仍需核对可信构建记录。
-
-- `../review/public/` 只含 Windows Lite 安装版、便携 ZIP、Linux 主控归档、`hub-update.json`、内核对应源码、`THIRD-PARTY-NOTICES.zip` 和重算的 `SHA256SUMS`，共 7 个附件。
-- `../review/scripts/` 包含更新了版本、文件大小、SHA-256 的主控引导脚本和经过校验的独立中继安装器。不带 `--scripts` 时只生成公开附件。
-- 任一步失败都应停止发布。排除错误后换一个全新的输出目录。工具不会覆盖旧文件或修改 `deploy/dist/`。
-
-## 发布前后复核
-
-1. 先确认 Windows 验包、前后端测试、升级签名测试和 Linux 安装包校验通过。仅将 `public/` 下的 7 个文件上传到对应版本草稿。不要上传整个候选目录、`scripts/`、Xshell 包或离线校验清单。
-2. 使用工具输出的 `v0.11.x` 标签并保持签名通道一致。`preview` 对应预发布，`stable` 对应正式版。勿改名或替换已签名的 Linux 归档。逐个核对 GitHub 返回的文件大小和 SHA-256，确认无多余附件，再公开版本。
-3. 确认公开归档可下载后，再将复核过的两个脚本同步到 README 引用的仓库分支的 `scripts/`，保持 LF 换行。用 Debian 13 验证主控脚本的 `--verify-only` 和中继安装器的 `--help`，确认 Raw 链接、版本号和文件内容一致。
-4. 旧版下载地址和校验清单可能仍被使用。清理历史附件前，确认旧链接的影响并做好备份。清理后同步更新发布说明和 `SHA256SUMS`，从公开下载地址重新核对。
+Linux 和 Windows 的原版 EasyTier 内核使用官方来源、兼容版本范围及 SHA-256 校验。Orbit 的发布签名不对上游未来发行版作背书。

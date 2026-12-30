@@ -16,9 +16,9 @@ import tarfile
 import tempfile
 
 # Pinned to an existing public build. Do not follow a moving "latest" tag.
-VERSION = "0.11.6"
-SIZE = 8690623
-SHA256 = "8fb3d3af28be980c99c58de34e259ebb260dab379112f787b626c14401f08325"
+VERSION = "0.11.8"
+SIZE = 8681012
+SHA256 = "aabf4eaa7d0c7bff4d8a768d85589a22309565b08035540cfd806a73174f8d3b"
 PREFIX = f"et-orbit-{VERSION}-linux-amd64"
 URL = f"https://github.com/allexxex/EasyTier-Orbit/releases/download/v{VERSION}/{PREFIX}.tar.gz"
 FILES = {"README.md", "VERSION", "et-rooms", "hub.example.json", "hub.py",
