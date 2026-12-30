@@ -1,0 +1,127 @@
+name: Track EasyTier releases
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: Test the current Linux baseline without creating a tag or releasing
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orbit-easytier-tracker
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    if: github.repository == 'allexxex/EasyTier-Orbit' && github.ref == 'refs/heads/main' && vars.ORBIT_TRACKING_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      mode: ${{ steps.scan.outputs.mode }}
+      plan: ${{ steps.scan.outputs.plan }}
+      base: ${{ steps.scan.outputs.base }}
+      marker: ${{ steps.scan.outputs.marker }}
+      reserved: ${{ steps.scan.outputs.reserved }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: dev/0.11
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find unpublished stable releases
+        id: scan
+        env:
+          CHECK_ONLY: ${{ inputs.check_only }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB release/track_upstream.py scan
+
+  compatibility:
+    needs: scan
+    if: needs.scan.outputs.mode != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.scan.outputs.base }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Check the actual core and CLI without external networking
+        env:
+          PLAN: ${{ needs.scan.outputs.plan }}
+          MODE: ${{ needs.scan.outputs.mode }}
+        run: python3 -IB release/track_upstream.py linux
+      - name: Dry-run the release machinery
+        if: needs.scan.outputs.mode == 'audit'
+        run: |
+          python3 -IB release/test-track-upstream.py
+          python3 -IB release/test-orbit-version.py
+          python3 -IB release/test-windows-bundle.py
+          python3 -IB release/test-upstream-linux.py
+          python3 -IB release/test-publication.py
+          node --test release/test-signing.mjs
+
+  candidate:
+    needs: [scan, compatibility]
+    if: needs.scan.outputs.mode == 'candidate'
+    permissions:
+      actions: write
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.scan.outputs.base }}
+          persist-credentials: false
+      - name: Validate Windows and source archives as data and prepare a preview
+        id: prepare
+        env:
+          PLAN: ${{ needs.scan.outputs.plan }}
+          RESERVED: ${{ needs.scan.outputs.reserved }}
+        run: python3 -IB release/track_upstream.py prepare
+      - name: Create a new tag without moving dev and explicitly dispatch its build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.prepare.outputs.tag }}
+          BASE: ${{ needs.scan.outputs.base }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v0\.11\.[0-9]{1,3}$ && "$(git rev-parse HEAD^)" == "$BASE" ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev/0.11" -q .object.sha)" = "$BASE"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/tags/$TAG"
+          echo "Created $TAG. If dispatch fails, run Build and pre-release on this existing tag." >> "$GITHUB_STEP_SUMMARY"
+          gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+          echo "Review the build in Actions. Signing still requires orbit-release approval." >> "$GITHUB_STEP_SUMMARY"
+
+  remember:
+    needs: [scan, compatibility, candidate]
+    if: |
+      always() && !cancelled() && needs.scan.result == 'success' &&
+      (needs.scan.outputs.mode == 'inspect' || (needs.scan.outputs.mode == 'candidate' &&
+      (needs.compatibility.result == 'failure' || needs.candidate.result == 'failure')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Record inspected or blocked inputs to avoid hourly rebuilds
+        env:
+          PLAN: ${{ needs.scan.outputs.plan }}
+        run: printf '%s\n' "$PLAN" > inspected.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ needs.scan.outputs.marker }}
+          path: inspected.json
+          retention-days: 7
+          if-no-files-found: error

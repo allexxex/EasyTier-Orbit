@@ -3,7 +3,6 @@ name: Build and pre-release
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -90,39 +89,3 @@ jobs:
             desktop/release/*/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
-
-  publish:
-    name: Publish tagged pre-release
-    needs: [server, portable]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'allexxex/EasyTier-Orbit'
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: orbit-windows-x64
-          path: out
-      - name: Verify exactly the expected portable package and publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(node -p 'require("./desktop/package.json").version')"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
-          name="EasyTier-Orbit-$version-win-x64.zip"
-          notes="release/$GITHUB_REF_NAME.md"
-          test -s "$notes"
-          mapfile -t zips < <(find out -type f -name "$name")
-          test "${#zips[@]}" -eq 1
-          test "$(find out -type f | wc -l)" -eq 2
-          folder="$(dirname "${zips[0]}")"
-          (cd "$folder" && sha256sum "$name" | cmp - SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" "$folder/$name" "$folder/SHA256SUMS" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
-            --title "EasyTier Orbit $GITHUB_REF_NAME · Windows x64" --notes-file "$notes"
