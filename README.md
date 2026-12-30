@@ -66,7 +66,7 @@ bash /root/install-relay.sh --status
 bash /root/install-orbit.sh --archive /root/et-orbit-0.11.6-linux-amd64.tar.gz
 ```
 
-离线安装还需准备原版 EasyTier 组件，详见[部署手册](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/deploy/INSTALL.zh-CN.md)。手册中提到的安装脚本请从上面的 Raw 链接获取。
+离线安装还需准备原版 EasyTier 组件，详见[部署手册](docs/INSTALL.zh-CN.md)。
 
 </details>
 
@@ -80,6 +80,6 @@ bash /root/install-orbit.sh --archive /root/et-orbit-0.11.6-linux-amd64.tar.gz
 
 ## 文档与源码
 
-[Windows 使用说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/desktop/README.md) · [Linux 部署](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/deploy/INSTALL.zh-CN.md) · [升级、备份与回退](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/deploy/README.md) · [v0.11.6 源码](https://github.com/allexxex/EasyTier-Orbit/tree/v0.11.6) · [开发分支](https://github.com/allexxex/EasyTier-Orbit/tree/dev/0.11) · [历史版本](https://github.com/allexxex/EasyTier-Orbit/releases)
+[Windows 使用说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/desktop/README.md) · [Linux 部署](docs/INSTALL.zh-CN.md) · [升级、备份与回退](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/deploy/README.md#运维) · [v0.11.6 源码](https://github.com/allexxex/EasyTier-Orbit/tree/v0.11.6) · [开发分支](https://github.com/allexxex/EasyTier-Orbit/tree/dev/0.11) · [历史版本](https://github.com/allexxex/EasyTier-Orbit/releases)
 
 Orbit 是独立项目，使用原版 [EasyTier](https://github.com/EasyTier/EasyTier) 内核。[上游对应源码](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/EasyTier-2a1d058-source.tar.gz)和[第三方许可](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/THIRD-PARTY-NOTICES.zip)随版本提供。反馈问题前，请隐去服务器地址、房间号、设备标识和凭据。
