@@ -225,8 +225,8 @@ fn replace(
     if files.len() != FILES.len() {
         return Err(INVALID);
     }
-    // NSIS deliberately rejects unknown contents in the Lite application
-    // directory on reinstall. Keep both private workspaces outside that root.
+    // Keep both private Lite workspaces outside the installer's file set.
+    // The fallback loader also looks for previous bundles in this parent.
     // locked_tree already pins the parent, on the same non-junction volume.
     // Portable installs may be on a drive root and stay self-contained.
     let base = if lite {

@@ -131,6 +131,8 @@ jobs:
           python -IB desktop/installer/lite.py --nsis $nsis
           if ($LASTEXITCODE) { throw 'Lite installer build failed' }
           ./desktop/tests/lite.ps1 -NsisZip $nsis
+          python -IB desktop/tests/lite-reinstall.py --nsis $nsis
+          if ($LASTEXITCODE) { throw 'Installer repair or downgrade protection failed' }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: orbit-windows-x64

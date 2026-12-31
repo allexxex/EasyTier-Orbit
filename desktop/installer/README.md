@@ -1,21 +1,48 @@
-# EasyTier Orbit 0.11.6 轻量安装包（公开测试候选）
+# EasyTier Orbit Windows 安装包
 
 Windows x64 安装程序复用同版本便携 ZIP。使用当前用户权限，安装到 `%LOCALAPPDATA%\Programs\EasyTier Orbit`，创建开始菜单快捷方式和系统卸载入口。安装结束不会启动客户端、安装后台服务或连接服务器。
 
 需要系统提供 WebView2 和 Visual C++ x64 运行库。交互式安装检测到运行库缺失时会询问是否打开微软的下载链接。静默安装 `/S` 不会打开链接，运行库需另行准备。候选安装包自带固定上游开发内核及 Wintun；可在设置中切换已核验的版本，旧 core 目录保留。
 
-请先断开所有服务器并从托盘退出客户端再卸载。卸载保留用户设置、设备身份、导入的 `core`、用户目录中的内核版本库和其他个人文件。已安装时再次安装会返回 63，请先卸载。重新安装支持仅留有 `core` 的原目录。若留有其他文件，请先将原目录改名备份。重装到同一路径后，首次启动前请确认此前选用的内核仍然可信。
+### 修复、升级与保留数据
+
+先断开所有服务器，从系统托盘退出客户端。在原 Windows 用户下直接运行安装器。无需提前卸载。
+
+| 安装包版本 | 处理方式 |
+| --- | --- |
+| 相同 | 修复缺失或损坏的程序文件、卸载程序和缺失的开始菜单快捷方式 |
+| 更高 | 升级客户端，备份上一版随包内核供故障恢复使用 |
+| 更低 | 停止安装，提示可用的最低版本，保留现有文件和注册信息 |
+
+安装器按三段数字比较版本，取应用程序文件版本、显示版本、卸载器版本和该用户历史最高版本中的最大值。应用内更新可能只提高显示版本和程序文件版本。旧版安装器未写入卸载器版本时，仍可通过显示版本识别。应用损坏或丢失时，可按有效的安装记录修复。
+
+修复和升级只替换安装包清单中的文件，保留服务器列表、设备身份、用户设置、开机启动选项、`core` 目录、用户内核库及其他个人文件。安装和卸载会先暂存原程序文件，若文件被占用则尝试恢复原文件。若无法完整恢复，请保留提示中的 `.installing` 目录及其中的 `previous` 备份。切勿删除用户目录或清空凭据管理器。
+
+卸载会移除程序、快捷方式及本程序的开机启动项，保留用户数据和 `HKCU\Software\EasyTierOrbit\Installer` 的 `HighestVersion`。原目录还会保留空的 `.orbit-preserved` 标记目录，使旧版安装器也能识别为非空目录。重装时请使用支持修复的安装包。若仍在使用旧版卸载器，请直接覆盖安装一次以启用跨卸载保护。旧版卸载器不会补写历史版本。版本保护限当前用户的 Windows 安装版，不能约束手动解压的便携版或独立的 EasyTier 内核选择。
+
+静默安装使用 `/S`。成功返回 0。常见退出码如下。
+
+| 退出码 | 处理 |
+| --- | --- |
+| 61 | 已有安装、卸载或更新在进行，请等其完成 |
+| 62 / 63 | 安装路径、快捷方式或注册信息异常，或存在未处理的临时目录，请先备份并检查 |
+| 64 | 写入失败，已撤销本次更改，请检查磁盘空间和文件占用 |
+| 67 | 请从托盘退出客户端，并确认文件可写 |
+| 68 | 已阻止降级，请改用同版或更高版本 |
+| 69 | 无法识别版本记录，请先核实安装信息 |
+| 70 | 未能完整恢复，请保留临时备份目录 |
 
 ### 构建与校验
 
-在仓库根目录执行 `./desktop/scripts/build.ps1` 和 `./desktop/tests/package.ps1 -ArchiveOnly` 后，以 Python 3.11+、PowerShell 7、7-Zip 和 [NSIS 3.11 原版 ZIP](https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip) 进行打包。构建脚本在解压前校验固定的 NSIS SHA-256。两份 NSIS 声明与十七个便携文件逐个校验，发布目录为 `desktop/release/0.11.6/publish/`。
+在仓库根目录执行 `./desktop/scripts/build.ps1` 和 `./desktop/tests/package.ps1 -ArchiveOnly` 后，以 Python 3.11+、PowerShell 7、7-Zip 和 [NSIS 3.11 原版 ZIP](https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip) 进行打包。构建脚本在解压前校验固定的 NSIS SHA-256。两份 NSIS 声明与十七个便携文件逐个校验，发布目录为 `desktop/release/<版本号>/publish/`。
 
 ```powershell
 python -IB desktop/installer/lite.py --nsis .\nsis-3.11.zip
 ./desktop/tests/lite.ps1 -NsisZip .\nsis-3.11.zip
+python -IB desktop/tests/lite-reinstall.py --nsis .\nsis-3.11.zip
 ```
 
-此流程独立于旧版 `build.py` 和 `-Installer` 本地测试目标。
+重装测试会把安装位置、开始菜单、互斥量和所有注册表写入重定向到临时测试环境，使用两个带版本信息的模拟客户端。此流程独立于旧版 `build.py` 和 `-Installer` 本地测试目标。
 
 ## EasyTier Orbit 0.8.0 本地 Windows 安装包（历史记录）
 

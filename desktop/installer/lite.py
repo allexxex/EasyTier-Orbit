@@ -34,7 +34,8 @@ def digest(path):
 
 def build(nsis, output):
     version = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))["version"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    if (not re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}", version)
+            or max(map(int, version.split("."))) > 65535):
         raise ValueError("invalid application version")
     if output and not re.fullmatch(re.escape(version) + r"(?:-[A-Za-z0-9_-]+)?", output):
         raise ValueError("invalid release directory")
@@ -65,16 +66,25 @@ def build(nsis, output):
         for dest, src in LICENSES.items():
             shutil.copyfile(tools / src, payload / dest)
         sizes = 0
-        install, remove = [], []
+        install = []
         for n in (*FILES, *LICENSES.keys()):
             path = Path(n)
             sizes += (payload / n).stat().st_size
             sub = "" if path.parent == Path(".") else "\\" + str(path.parent)
-            install.extend([f'SetOutPath "$INSTDIR{sub}"', f'File "payload\\{path}"', "IfErrors failed"])
-            if n != FILES[0]:
-                remove.append(f'Delete "$INSTDIR\\{path}"')
+            install.extend([f'SetOutPath "$INSTDIR.${{VERSION}}.installing{sub}"', "IfErrors failed",
+                            f'File "payload\\{path}"', "IfErrors failed"])
         (work / "files.nsh").write_text("\n".join(install) + "\n", encoding="ascii")
-        (work / "remove.nsh").write_text("\n".join(remove) + "\n", encoding="ascii")
+        # Back up the executable first and publish it last. Independent bit
+        # masks also support repairing originally missing files on rollback.
+        owned = [str(Path(n)) for n in (*FILES, *LICENSES.keys(), "Uninstall.exe")]
+        if len(owned) > 30:
+            raise ValueError("too many entries for NSIS transaction masks")
+        for op in ("SaveOld", "Publish", "Restore", "Clean"):
+            entries = list(enumerate(owned))
+            if op in ("Publish", "Restore"):
+                entries.reverse()
+            commands = [f'!insertmacro {op} "{name}" {1 << i}' for i, name in entries]
+            (work / (op + ".nsh")).write_text("\n".join(commands) + "\n", encoding="ascii")
         (work / "version.nsh").write_text(
             f'!define VERSION "{version}"\n!define KIB {(sizes + 1023) // 1024}\n', encoding="ascii")
         shutil.copyfile(DESKTOP / "src-tauri/icons/icon.ico", work / "orbit.ico")
