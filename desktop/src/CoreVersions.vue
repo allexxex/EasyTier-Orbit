@@ -362,7 +362,7 @@ async function confirm() {
           </button>
         </div>
         <div class="automatic">
-          <div><strong>自动更新内核</strong><small>仅下载可验证的新版稳定内核；所有服务器断开时切换，保留上一版。</small></div>
+          <div><strong>自动更新内核</strong><small>断开全部连接后切换到已验证的官方稳定版。关闭后，软件升级仍会更新随包内核。</small></div>
           <button class="switch" role="switch" :aria-checked="core.autoApply" aria-label="自动更新内核" :disabled="core.busy" data-testid="core-auto-apply" @click="core.toggleAutoApply"><i /></button>
         </div>
       </template>

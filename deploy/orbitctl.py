@@ -698,7 +698,12 @@ def main():
     host()
     os.umask(0o077)
     # Serialize installs and changes without creating any preflight file.
-    with closing(Lock()):
+    # A co-located relay holds the same lock during each heartbeat. Only
+    # the daily timer waits, keeping panel, CLI and relay calls fail-fast.
+    with closing(Lock(wait=120 if action=="update-tick" else 0)):
+        if action=="update-tick" and SRC!=LINK.resolve():
+            # A concurrent upgrade switched releases while we waited.
+            return
         before=old()
         try:
             if initial:
@@ -743,14 +748,23 @@ def main():
 
 
 class Lock:
-    def __init__(self):
+    def __init__(self, *, wait=0):
         import fcntl
         self.fd=os.open("/opt",os.O_RDONLY|os.O_DIRECTORY)
         try:
-            fcntl.flock(self.fd,fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deadline=time.monotonic()+wait
+            while True:
+                try:
+                    fcntl.flock(self.fd,fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:
+                        raise Problem("another_installation_running") from None
+                    time.sleep(min(1,remaining))
         except BaseException:
             self.close()
-            raise Problem("another_installation_running") from None
+            raise
 
     def close(self):
         os.close(self.fd)

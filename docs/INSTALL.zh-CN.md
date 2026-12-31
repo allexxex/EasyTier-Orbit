@@ -1,4 +1,4 @@
-# EasyTier Orbit 0.11.6 安装与配置
+# EasyTier Orbit 0.11.8 安装与配置
 
 **管理端装一次，中继按需单独装。** 不必预先安装 EasyTier Web、创建原版账户或设置私人网络。管理端自带网页、后端和 HTTPS 网关，内部调用原版 EasyTier 2.6.4 组件。尚未添加中继时就可以登录、设置和报到。有可用的游戏中继后再建房。
 
@@ -8,7 +8,7 @@
 
 ### 服务器可访问 GitHub
 
-在 [README 一键部署](../README.md#一键部署) 复制主控或中继命令。命令会把 GitHub Raw 脚本保存到 `/root/`，下载成功后立即启动向导。主控脚本还会下载 v0.11.6 的 Linux 归档，校验大小和 SHA-256 后才会加载安装程序。中继脚本自带节点安装程序。
+在 [README 一键部署](../README.md#一键部署) 复制主控或中继命令。命令会把 GitHub Raw 脚本保存到 `/root/`，下载成功后立即启动向导。主控脚本还会下载 v0.11.8 的 Linux 归档，校验大小和 SHA-256 后才会加载安装程序。中继脚本自带节点安装程序。
 
 主控只需要一台。可以在同一台机器上运行主控和一个中继，也可以在其他服务器单独部署中继。已有实例请先看文末的升级说明。
 
@@ -18,7 +18,7 @@
 
 | 服务器 | 下载文件 |
 | --- | --- |
-| 主控 | [install-orbit.sh](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-orbit.sh) 和 [Linux 主控归档](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/et-orbit-0.11.6-linux-amd64.tar.gz) |
+| 主控 | [install-orbit.sh](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-orbit.sh) 和 [Linux 主控归档](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.8/et-orbit-0.11.8-linux-amd64.tar.gz) |
 | 独立中继 | [install-relay.sh](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-relay.sh) |
 
 原版内核优先用指定来源、`/root/easytier-linux-x86_64-v2.6.4.zip`、已有 `/opt/easytier`，然后尝试 Gitee 和 GitHub。会核对固定 SHA-256，绝不覆盖原版目录。下载困难时在电脑获取[官方 Linux x86_64 ZIP](https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-linux-x86_64-v2.6.4.zip)，原样上传到目标机 `/root/`。原 ZIP 的 SHA-256 为 `61b659eaedba658fa66fe47d17e1426cdd77e5d02fa15fed447bb4357c09dfd6`。
@@ -26,7 +26,7 @@
 在主控服务器上运行以下命令。后续离线查看状态、执行预检时，也要保留 `--archive` 和本地归档路径。
 
 ```bash
-bash /root/install-orbit.sh --archive /root/et-orbit-0.11.6-linux-amd64.tar.gz --offline
+bash /root/install-orbit.sh --archive /root/et-orbit-0.11.8-linux-amd64.tar.gz --offline
 ```
 
 独立中继使用第 5 节的命令。完全离线时请准备好原版组件，并用面板导出的配置文件安装。
@@ -141,4 +141,4 @@ bash /root/install-relay.sh --update --profile /root/relay-relay1.json --apply
 bash /root/install-relay.sh --rollback --apply
 ```
 
-管理端和独立节点使用不同的服务、程序及配置目录。新安装器会检查既有实例，已有旧版 Orbit 管理端不会自动转为双端口模式，切勿为了重装删除数据。旧实例的备份、状态、升级与恢复见[运维说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/deploy/README.md#运维)。原版 Web 如果仍在给私人设备下发配置，应保留运行。
+管理端和独立节点使用不同的服务、程序及配置目录。新安装器会检查既有实例，已有旧版 Orbit 管理端不会自动转为双端口模式，切勿为了重装删除数据。旧实例的备份、状态、升级与恢复见[运维说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.8/deploy/README.md#运维)。原版 Web 如果仍在给私人设备下发配置，应保留运行。

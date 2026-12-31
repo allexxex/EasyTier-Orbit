@@ -139,7 +139,8 @@ def resolve(source, work, plan):
 
 # Shared with the standalone updater. Only published GitHub release assets are
 # accepted. The control plane supplies no URL, executable, version or checksum.
-CORE_API = "https://api.github.com/repos/EasyTier/EasyTier/releases/latest"
+CORE_API = "https://api.github.com/repos/EasyTier/EasyTier/releases?per_page=100"
+CORE_CATALOG_LIMIT = 16 * 1024**2
 CORE_BASE = "https://github.com/EasyTier/EasyTier/releases/download/"
 CORE_PIN = "5778924eea15fc83f5019cbc26f578bb7d20e9e597c9306244d3561304b1329f"
 CORE_LIMIT = 64 * 1024 * 1024
@@ -157,19 +158,33 @@ def core_candidate(installed):
     import hub_update as signed
     import re
     current = core_number(installed)
-    row = signed.exact_json(signed.download(CORE_API, 2 * 1024**2), 2 * 1024**2)
-    require(isinstance(row, dict) and row.get("draft") is False and row.get("prerelease") is False
-            and isinstance(row.get("tag_name"), str), "core_invalid_catalog")
-    tag = row["tag_name"]
-    if not re.fullmatch(r"v2\.7\.(?:[2-9]|[1-9][0-9]{1,2})", tag):
-        # Never jump across an untested protocol boundary. A fresh 2.6.4
-        # install can still move to the verified baseline after 2.8 ships.
-        if current < (2, 7, 2) and re.fullmatch(r"v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", tag) and tuple(map(int,tag[1:].split("."))) > (2, 7, 2):
+    # GitHub's latest release may belong to a newer protocol line. Select by
+    # numeric version across the same bounded catalog as the release tracker.
+    rows = signed.exact_json(signed.download(CORE_API, CORE_CATALOG_LIMIT), CORE_CATALOG_LIMIT)
+    require(isinstance(rows, list) and len(rows) <= 100, "core_invalid_catalog")
+    candidates = {}
+    newer_line = False
+    for row in rows:
+        require(isinstance(row, dict) and type(row.get("draft")) is bool
+                and type(row.get("prerelease")) is bool and isinstance(row.get("tag_name"), str),
+                "core_invalid_catalog")
+        tag = row["tag_name"]
+        if row["draft"] or row["prerelease"] or not re.fullmatch(r"v(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){2}", tag):
+            continue
+        number = tuple(map(int, tag[1:].split(".")))
+        if number >= (2, 8, 0):
+            newer_line = True
+        elif number >= (2, 7, 2) and number > current:
+            require(number not in candidates, "core_duplicate_version")
+            candidates[number] = row
+    if not candidates:
+        # Preserve the pinned migration path if 2.7 has left the catalog.
+        if current < (2, 7, 2) and newer_line:
             return {"version":"2.7.2", "archive":"easytier-linux-x86_64-v2.7.2.zip",
                     "bytes":32181435, "sha256":CORE_PIN}
         return None
-    if core_number(tag[1:]) <= current:
-        return None
+    row = candidates[max(candidates)]
+    tag = row["tag_name"]
     name = f"easytier-linux-x86_64-{tag}.zip"
     require(isinstance(row.get("assets"),list), "core_invalid_catalog")
     matches = [a for a in row["assets"] if isinstance(a,dict) and a.get("name") == name]

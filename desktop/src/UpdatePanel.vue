@@ -98,7 +98,7 @@ const title = computed(() => {
         </button>
       </div>
       <div v-if="info?.github" class="option">
-        <span><strong>自动安装并重启</strong><small>断开所有服务器、退出管理和设置页面后安装，保留旧版备份。</small></span>
+        <span><strong>自动安装并重启</strong><small>断开所有服务器、退出管理和设置后安装。软件包包含内置内核，升级时保留旧版备份。</small></span>
         <button class="switch" role="switch" :aria-checked="updates.autoInstall" aria-label="自动安装并重启"
           :disabled="!!updates.busy" data-testid="update-auto-install" @click="updates.toggle('install')"><i /></button>
       </div>

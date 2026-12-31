@@ -4,7 +4,7 @@
 
 ## 跟踪 EasyTier 官方稳定版
 
-[Track EasyTier releases](https://github.com/allexxex/EasyTier-Orbit/actions/workflows/easytier.yml) 在 `main` 每小时第 17 分钟计划执行，读取 `dev/0.11` 和 EasyTier 官方仓库最近 100 条发行记录。起点为 2.7.2。只处理新的正式版本，跳过 Nightly、预发布、草稿和已处理版本。一次只准备一个候选版，等待审批期间不会重复创建。GitHub 可能延迟定时任务。长时间没有仓库活动时，请在 Actions 确认工作流仍启用。
+[Track EasyTier releases](https://github.com/allexxex/EasyTier-Orbit/actions/workflows/easytier.yml) 在 `main` 每小时第 11、31、51 分钟计划执行，读取 `dev/0.11` 和 EasyTier 官方仓库最近 100 条发行记录。起点为 2.7.2。只处理新的正式版本，跳过 Nightly、预发布、草稿和已处理版本。一次只准备一个候选版，等待审批期间不会重复创建。GitHub 可能延迟或丢弃定时任务。每次都按版本号补查，网络暂时不可用时自动重试。检查和构建共用并发限制，重复扫描不会覆盖标签。长时间没有仓库活动时，请在 Actions 确认工作流仍启用。
 
 1. 在独立、无外网的 Linux 容器里运行官方内核和 CLI，测试凭据签发、加入与撤销。2.8 及更高系列只做基础检查，需先人工适配。Windows 包须通过文件和驱动检查，内核必须能脱离 Packet.dll 运行。内核源码按官方标签实际指向的提交获取，校验版本、许可证和散列。依赖清单变化时须先单独更新第三方材料。
 2. 对兼容的 2.7.x 版本，机器人从开发分支创建新提交及下一个可用的 `v0.11.x` 标签，显式启动 [Build and pre-release](https://github.com/allexxex/EasyTier-Orbit/actions/workflows/build.yml)。构建和测试在隔离的任务中进行，发布通道固定为公开测试版。标签在审批前可见，开发分支、下载入口和 Release 此时保持原样。
@@ -13,7 +13,7 @@
 ### 暂停、验证与恢复
 
 - 在 Actions 的跟踪工作流点击 **Run workflow** 并保留 `check_only` 勾选，会用当前 Linux 基线做集成测试并模拟生成候选提交，不推标签、不发布。取消勾选会实际检查新版本并可创建候选标签。在仓库 Actions Variables 中设置 `ORBIT_TRACKING_PAUSED=true` 可暂停跟踪，不影响正在等待的审批。
-- 检查失败或跨系列的相同输入保留 7 天检查记录，避免每小时重复尝试。修复后可手动检查。若标签创建成功而调度中断，向已有标签重新调度 `build.yml`。构建失败可重试失败任务。拒绝或失败且从未生成 Release 的自动标签保留原编号，后续新内核使用新编号。不会自动重发被拒绝的同一内核。
+- 检查失败或跨系列的相同输入保留 7 天检查记录，避免每次扫描重复尝试。修复后可手动检查。若标签创建成功而调度中断，向已有标签重新调度 `build.yml`。构建失败可重试失败任务。拒绝或失败且从未生成 Release 的自动标签保留原编号，后续新内核使用新编号。不会自动重发被拒绝的同一内核。
 - Windows 压缩包内部沿用旧客户端要求的源码文件路径。对应的公开源码附件使用真实提交短号，文件内容完全相同。Linux 原版内核及 Windows 的独立内核更新仍按各自设置从官方源检查。Orbit 发布审批只控制 Orbit 发布。
 
 ## 手动准备一个版本

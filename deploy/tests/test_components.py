@@ -1,6 +1,7 @@
 """Offline component-update contracts. No host credentials, systemd, or network."""
 from contextlib import ExitStack
 from hashlib import sha256
+from http.client import IncompleteRead
 from io import BytesIO
 import json
 import os
@@ -11,7 +12,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
@@ -56,24 +57,47 @@ class ComponentDownloads(unittest.TestCase):
         asset = dict(name=m["archive"], size=m["bytes"], state="uploaded", digest="sha256:"+m["sha256"],
                      browser_download_url=upstream.CORE_BASE+"v2.7.3/"+m["archive"])
         row = dict(tag_name="v2.7.3", draft=False, prerelease=False, assets=[asset])
-        with patch.object(hub, "download", return_value=encoded(row)) as download:
+        with patch.object(hub, "download", return_value=encoded([row])) as download:
             self.assertEqual(upstream.core_candidate("2.7.2"), m)
-            download.assert_called_once_with(upstream.CORE_API, 2*1024**2)
+            download.assert_called_once_with("https://api.github.com/repos/EasyTier/EasyTier/releases?per_page=100",
+                                             upstream.CORE_CATALOG_LIMIT)
             self.assertIsNone(upstream.core_candidate("2.7.3"))
             self.assertIsNone(upstream.core_candidate("2.7.10"))
-            for bad in (row | {"prerelease": True}, row | {"draft": True}, row | {"assets": [asset, asset]},
+            for bad in (row | {"prerelease": 0}, row | {"draft": None}, row | {"assets": [asset, asset]},
                         row | {"assets": [asset | {"digest": None}]},
                         row | {"assets": [asset | {"browser_download_url": "https://example.invalid/file"}]}):
-                download.return_value = encoded(bad)
+                download.return_value = encoded([bad])
                 with self.assertRaises(Problem):
                     upstream.core_candidate("2.7.2")
-            download.return_value = encoded(row | {"tag_name": "v2.8.0"})
+            download.return_value = encoded([row | {"tag_name": "v2.8.0"}])
             self.assertIsNone(upstream.core_candidate("2.7.2"))
             baseline = upstream.core_candidate("2.6.4")
             self.assertEqual((baseline["version"], baseline["sha256"]), ("2.7.2", upstream.CORE_PIN))
-            download.return_value = encoded(row).replace(b"2.7.3", b"2.7.2")
+            download.return_value = encoded([row]).replace(b"2.7.3", b"2.7.2")
             with self.assertRaisesRegex(Problem, "core_baseline_changed"):
                 upstream.core_candidate("2.6.4")
+
+    def test_new_protocol_does_not_hide_latest_compatible_stable_patch(self):
+        name = "easytier-linux-x86_64-v2.7.10.zip"
+        selected = release("2.7.10", name)
+        selected["assets"][0].update(size=1024, digest="sha256:"+"a"*64,
+                                     browser_download_url=upstream.CORE_BASE+"v2.7.10/"+name)
+        rows = [release("2.8.0"), release("2.7.12", preview=True), release("2.7.13") | {"draft": True},
+                release("2.7.14-rc1"), release("2.7.1"), selected, release("2.7.9")]
+        with patch.object(hub, "download", return_value=encoded(rows)) as download:
+            for installed in ("2.6.4", "2.7.2", "2.7.9"):
+                self.assertEqual(upstream.core_candidate(installed)["version"], "2.7.10")
+            self.assertIsNone(upstream.core_candidate("2.7.10"))
+            for bad in (rows + [selected], [release("2.8.0")] * 101, selected, [None]):
+                download.return_value = encoded(bad)
+                with self.assertRaises(Problem):
+                    upstream.core_candidate("2.7.9")
+
+    def test_interrupted_catalog_response_is_a_recoverable_network_failure(self):
+        with patch.object(hub.urllib.request, "build_opener") as opener, patch.object(hub.ssl, "create_default_context"):
+            opener.return_value.open.side_effect = IncompleteRead(b"partial")
+            with self.assertRaisesRegex(Problem, "update_network_unavailable"):
+                upstream.core_candidate("2.7.2")
 
     def test_core_digest_member_type_and_architecture(self):
         data = core_zip()
@@ -135,6 +159,51 @@ class ComponentDownloads(unittest.TestCase):
                 responses[base+"relay-update.json"] = fixture.signed(m | invalid)
                 with self.assertRaisesRegex(Problem, "relay_invalid_manifest"):
                     upstream.relay_candidate("0.11.8", "preview")
+
+
+class ScheduledLockTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.fcntl = Mock(LOCK_EX=2, LOCK_NB=4)
+        self.system = Mock(O_RDONLY=0, O_DIRECTORY=1)
+        self.system.open.return_value = 11
+        self.clock = Mock()
+        stack.enter_context(patch.dict(sys.modules, {"fcntl": self.fcntl}))
+        stack.enter_context(patch.multiple(ctl, os=self.system, time=self.clock))
+
+    def test_timer_can_acquire_after_heartbeat_and_releases_descriptor(self):
+        self.clock.monotonic.side_effect = [20, 20.1, 21.1]
+        self.fcntl.flock.side_effect = [BlockingIOError(), BlockingIOError(), None]
+        lock = ctl.Lock(wait=120)
+        self.assertEqual(self.clock.sleep.call_count, 2)
+        self.system.close.assert_not_called()
+        lock.close()
+        self.system.close.assert_called_once_with(11)
+
+    def test_timeout_is_bounded_and_other_callers_never_wait(self):
+        self.fcntl.flock.side_effect = BlockingIOError()
+        self.clock.monotonic.side_effect = [0, 0, 10, 129.75, 130]
+        with self.assertRaisesRegex(Problem, "another_installation_running"):
+            ctl.Lock()
+        self.clock.sleep.assert_not_called()
+        with self.assertRaisesRegex(Problem, "another_installation_running"):
+            ctl.Lock(wait=120)
+        self.clock.sleep.assert_called_once_with(0.25)
+        self.assertEqual(self.system.close.call_count, 2)
+
+    def test_scheduled_worker_never_uses_stale_code_after_wait(self):
+        link = Mock()
+        link.resolve.side_effect = [ctl.SRC, ctl.SRC / "other-release"]
+        self.system.getenv.return_value = "scheduled"
+        with patch.object(sys, "argv", ["orbitctl.py", "update-tick", "--apply"]), \
+             patch.object(ctl, "LINK", link), patch.object(ctl, "Lock") as lock, \
+             patch.object(ctl, "host"), patch.object(ctl, "old") as old, patch.object(hub, "execute") as execute:
+            ctl.main()
+        lock.assert_called_once_with(wait=120)
+        lock.return_value.close.assert_called_once()
+        old.assert_not_called()
+        execute.assert_not_called()
 
 
 class HubTransactions(unittest.TestCase):

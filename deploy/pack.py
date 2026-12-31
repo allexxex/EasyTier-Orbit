@@ -98,7 +98,7 @@ def package(root, dev06=False, *, diagnostics=False, relay_recovery=False, binar
     if sum(bool(target) for target in (dev06, diagnostics, relay_recovery)) > 1:
         raise ValueError("ambiguous_build_target")
     base = (root / "VERSION").read_text().strip()
-    if base != "0.11.8":
+    if base != "0.11.9":
         raise ValueError("unexpected_base_version")
     suffix = "-dev.3" if relay_recovery else "-dev.2" if diagnostics else "-dev" if dev06 else ""
     version = base + suffix

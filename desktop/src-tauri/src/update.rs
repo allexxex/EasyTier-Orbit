@@ -2,6 +2,7 @@
 //! environment variable or remote redirect can choose an installer or a key.
 mod payload;
 mod public;
+pub(crate) use payload::previous_bundles;
 pub use payload::{probe, wait_for_previous};
 pub(crate) use public::request_exit;
 use reqwest::{redirect::Policy, Client, Url};

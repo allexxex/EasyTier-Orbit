@@ -51,6 +51,54 @@ const FILES: [&str; 17] = [
 ];
 const DIRS: [&str; 2] = ["notices", "bundled-core"];
 
+// v0.11.8 already saves the outgoing installation under this name. A
+// directory name orders candidates only. It never authenticates an image.
+fn backups(app: &Path, lite: bool) -> io::Result<Vec<PathBuf>> {
+    let root = if lite {
+        app.parent().ok_or(io::ErrorKind::InvalidInput)?
+    } else {
+        app
+    };
+    let _locks = runtime::lock_tree(root)?;
+    let current = semver::Version::parse(VERSION).map_err(|_| io::ErrorKind::InvalidData)?;
+    let mut found = Vec::new();
+    for entry in fs::read_dir(root)?.flatten() {
+        let name = entry.file_name();
+        let Some((version, nonce)) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(".orbit-previous-"))
+            .and_then(|s| s.rsplit_once('-'))
+        else {
+            continue;
+        };
+        let Ok(version) = semver::Version::parse(version) else {
+            continue;
+        };
+        if version < semver::Version::new(0, 11, 8)
+            || version >= current
+            || !version.pre.is_empty()
+            || !version.build.is_empty()
+            || nonce.len() != 24
+            || !nonce
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            || !entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        found.push((version, entry.path().join("bundled-core")));
+    }
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(found.into_iter().take(16).map(|(_, path)| path).collect())
+}
+
+pub(crate) fn previous_bundles(app: &Path) -> Vec<PathBuf> {
+    let Ok(lite) = lite_registration(app) else {
+        return Vec::new();
+    };
+    backups(app, lite.is_some()).unwrap_or_default()
+}
+
 fn unpack(zip: &[u8]) -> Result<Vec<Vec<u8>>> {
     let mut output = vec![Vec::new(); FILES.len()];
     let mut total = 0usize;
@@ -369,6 +417,39 @@ pub fn wait_for_previous() -> bool {
 mod tests {
     use super::*;
     use crate::catalog::tests::fixture_zip;
+
+    #[test]
+    fn discover_only_legacy_update_backups_in_the_correct_installation() {
+        let parent = Work::new(&std::env::temp_dir(), "discovery").unwrap();
+        let app = Work::new(&parent.root, "app").unwrap();
+        let dir = ".orbit-previous-0.11.8-0123456789abcdef01234567";
+        for base in [&app.root, &parent.root] {
+            fs::create_dir(base.join(dir)).unwrap();
+        }
+        let invalid = [
+            ".orbit-previous-0.11.7-0123456789abcdef01234567",
+            ".orbit-previous-0.11.8-not-a-nonce",
+            ".orbit-previous-0.11.8-0123456789abcdef0123456A",
+            ".orbit-update-0.11.8-0123456789abcdef01234567",
+            ".orbit-previous-99.0.0-0123456789abcdef01234567",
+        ];
+        for name in invalid {
+            fs::create_dir(app.root.join(name)).unwrap();
+        }
+        assert_eq!(
+            backups(&app.root, false).unwrap(),
+            [app.root.join(dir).join("bundled-core")]
+        );
+        assert_eq!(
+            backups(&app.root, true).unwrap(),
+            [parent.root.join(dir).join("bundled-core")]
+        );
+        for name in invalid {
+            fs::remove_dir(app.root.join(name)).unwrap();
+        }
+        fs::remove_dir(app.root.join(dir)).unwrap();
+        fs::remove_dir(parent.root.join(dir)).unwrap();
+    }
 
     #[test]
     fn exact_signed_layout_no_duplicate_extra_escape_or_truncation() {

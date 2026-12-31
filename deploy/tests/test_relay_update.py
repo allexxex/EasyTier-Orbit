@@ -224,6 +224,56 @@ class RelayUpdateTests(unittest.TestCase):
         self.assertEqual([r["result"] for r in self.reports], ["idle", "updating", "updating", "updated"])
         self.assertEqual(self.records[agent.STATUS], {"generation": 15, "result": "updated"})
 
+    def test_official_failure_keeps_signed_agent_update_and_uninstalled_core_visible(self):
+        self.tick_fixture()
+        data, manifest = archive()
+        self.mock(agent.upstream, "relay_candidate", return_value=manifest)
+        download = self.mock(agent.upstream, "relay_download", return_value=data)
+        self.mock(agent, "core_metadata", return_value={"version": "2.7.2"})
+        candidate = self.mock(agent.upstream, "core_candidate", side_effect=Problem("update_network_unavailable"))
+        images = self.mock(agent.upstream, "core_download", side_effect=Problem("core_digest_mismatch"))
+        self.mock(agent, "stage", return_value=self.temp)
+        health = self.mock(node, "health")
+        activate = self.mock(agent, "activate", return_value="updated")
+        self.command = policy("check", 1)
+        agent.tick()
+        self.assertEqual(self.reports[-1], {"generation": 1, "result": "available", "available": "0.11.9"})
+        download.assert_not_called()
+        self.command = policy("apply", 2)
+        agent.tick()
+        images.assert_not_called()
+        activate.assert_called_once_with(self.plan, self.temp, None, None)
+        self.assertEqual(self.reports[-1], {"generation": 2, "result": "updated"})
+        candidate.side_effect = None
+        candidate.return_value = {"version": "2.7.3"}
+        self.command = policy("apply", 3)
+        agent.tick()
+        images.assert_called_once()
+        self.assertEqual(health.call_count, 2)
+        self.assertEqual(activate.call_count, 2)
+        activate.assert_called_with(self.plan, self.temp, None, None)
+        self.assertEqual(self.reports[-1], {"generation": 3, "result": "updated", "core_available": "2.7.3"})
+
+    def test_core_only_failures_and_local_drift_still_fail_closed(self):
+        self.tick_fixture()
+        relay = self.mock(agent.upstream, "relay_candidate", return_value=None)
+        local = self.mock(agent, "core_metadata", return_value={"version": "2.6.4"})
+        candidate = self.mock(agent.upstream, "core_candidate",
+                              side_effect=[Problem("update_network_unavailable"), {"version": "2.7.3"}])
+        self.mock(agent.upstream, "core_download", side_effect=Problem("core_digest_mismatch"))
+        activate = self.mock(agent, "activate")
+        for generation in (1, 2):
+            self.command = policy("apply", generation)
+            agent.tick()
+            self.assertEqual(self.reports[-1]["result"], "failed")
+        relay.return_value = {"version": "0.11.9"}
+        local.side_effect = Problem("relay_core_changed")
+        self.command = policy("apply", 3)
+        agent.tick()
+        self.assertEqual(self.reports[-1]["result"], "failed")
+        self.assertEqual(candidate.call_count, 2)
+        activate.assert_not_called()
+
     def test_program_only_update_does_not_restart_or_touch_system_network(self):
         swap = self.mock(agent.ctl, "swap")
         system = self.mock(agent.ctl, "system")

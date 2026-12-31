@@ -76,7 +76,17 @@ class WindowsBundle(unittest.TestCase):
                     digest, name = line.split("  ")
                     self.assertEqual(digest, b.digest((root / "bundle" / name).read_bytes()))
                 next_plan = b.make_plan("2.7.4", COMMIT, archive, source("2.7.4"), b.digest(archive), root)
-                self.assertIn(b'BUNDLED_VERSION: &str = "2.7.4"', next_plan["desktop/src-tauri/src/versions.rs"])
+                runtime = "desktop/src-tauri/src/versions.rs"
+                self.assertIn(b'BUNDLED_VERSION: &str = "2.7.4"', next_plan[runtime])
+                self.assertEqual(next_plan[runtime].count(b'("2.7.2-nightly.20261228", '), 1)
+                prior = f'("2.7.3", "{b.digest(CORE)}", "{b.digest(TUN)}"),'.encode()
+                self.assertEqual(next_plan[runtime].count(prior), 1)
+                (root / runtime).write_bytes(next_plan[runtime])
+                same_plan = b.make_plan("2.7.4", COMMIT, archive, source("2.7.4"), b.digest(archive), root)
+                self.assertEqual(same_plan[runtime], next_plan[runtime])
+                (root / runtime).write_bytes(next_plan[runtime].replace(b"const BUNDLE_HISTORY", b"const LOST_HISTORY"))
+                with self.assertRaisesRegex(ValueError, "rollback pins"):
+                    b.make_plan("2.7.5", COMMIT, archive, source("2.7.5"), b.digest(archive), root)
                 self.assertIn(b.SLOT.encode(), next_plan["desktop/scripts/package.ps1"])
 
     def test_fail_closed_on_unreviewed_input(self):

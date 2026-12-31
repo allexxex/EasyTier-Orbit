@@ -2,6 +2,7 @@
 Only authenticated owner requests through the local socket may configure the timer.
 """
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -276,7 +277,7 @@ def download(url, limit, exact=None):
                 require(len(data)<=limit,"update_size_mismatch")
             require(exact is None or len(data)==exact,"update_size_mismatch")
             return bytes(data)
-    except (OSError,urllib.error.URLError,TimeoutError):
+    except (OSError,urllib.error.URLError,TimeoutError,HTTPException):
         raise Problem("update_network_unavailable") from None
 
 

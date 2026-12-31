@@ -2,9 +2,9 @@
 
 用房间号组建虚拟局域网。玩家在 Windows 客户端加入房间，管理员在 Web 面板里管理设备、分配虚拟 IP、设置访问规则和中继。
 
-**[下载 Windows 安装版](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/EasyTier-Orbit-0.11.6-Lite-Setup-x64.exe)** · [便携版 ZIP](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/EasyTier-Orbit-0.11.6-win-x64.zip) · [一键部署](#一键部署) · [版本说明](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.11.6) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)
+**[下载 Windows 安装版](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.8/EasyTier-Orbit-0.11.8-Lite-Setup-x64.exe)** · [便携版 ZIP](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.8/EasyTier-Orbit-0.11.8-win-x64.zip) · [一键部署](#一键部署) · [版本说明](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.11.8) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)
 
-当前公开测试版为 **v0.11.6**。Windows x64 客户端已内置 EasyTier 内核与 Wintun，安装包暂未签名。[下载校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/SHA256SUMS)
+当前公开测试版为 **v0.11.8**。Windows x64 客户端已内置 EasyTier 内核与 Wintun，安装包暂未签名。[下载校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.8/SHA256SUMS)
 
 ## 加入房间
 
@@ -60,10 +60,10 @@ bash /root/install-orbit.sh --status
 bash /root/install-relay.sh --status
 ```
 
-在对应服务器执行各自的命令。主控脚本会从固定版本的 Release 下载 Linux 归档，核对大小和 SHA-256 后再运行。只验证下载可执行 `bash /root/install-orbit.sh --verify-only`。若服务器无法访问 GitHub，可在另一台电脑下载[主控脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-orbit.sh)、[主控归档](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/et-orbit-0.11.6-linux-amd64.tar.gz)或[中继脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-relay.sh)，再用二进制模式上传到服务器。
+在对应服务器执行各自的命令。主控脚本会从固定版本的 Release 下载 Linux 归档，核对大小和 SHA-256 后再运行。只验证下载可执行 `bash /root/install-orbit.sh --verify-only`。若服务器无法访问 GitHub，可在另一台电脑下载[主控脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-orbit.sh)、[主控归档](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.8/et-orbit-0.11.8-linux-amd64.tar.gz)或[中继脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-relay.sh)，再用二进制模式上传到服务器。
 
 ```bash
-bash /root/install-orbit.sh --archive /root/et-orbit-0.11.6-linux-amd64.tar.gz
+bash /root/install-orbit.sh --archive /root/et-orbit-0.11.8-linux-amd64.tar.gz
 ```
 
 离线安装还需准备原版 EasyTier 组件，详见[部署手册](docs/INSTALL.zh-CN.md)。
@@ -72,7 +72,9 @@ bash /root/install-orbit.sh --archive /root/et-orbit-0.11.6-linux-amd64.tar.gz
 
 ## 已有设备升级
 
-**首次迁移到 v0.11.8** 请先备份，再依次升级主控、中继和 Windows 客户端。升级可能短暂中断连接。
+已使用 v0.11.8 及以上版本的用户，可在 Web「全局设置」中分别更新面板和已绑定中继，Windows 客户端在「设置 → 软件更新」中升级。
+
+**从更早版本首次迁移** 时请先备份，再依次升级主控、中继和 Windows 客户端。升级可能短暂中断连接。
 
 1. **主控**。v0.11.6 及更早版本需手动迁移一次。
 
@@ -84,17 +86,17 @@ bash /root/install-orbit.sh --archive /root/et-orbit-0.11.6-linux-amd64.tar.gz
 
 ## 文档与源码
 
-[Windows 使用说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/desktop/README.md) · [Linux 部署](docs/INSTALL.zh-CN.md) · [升级、备份与回退](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.6/deploy/README.md#运维) · [v0.11.6 源码](https://github.com/allexxex/EasyTier-Orbit/tree/v0.11.6) · [开发分支](https://github.com/allexxex/EasyTier-Orbit/tree/dev/0.11) · [历史版本](https://github.com/allexxex/EasyTier-Orbit/releases)
+[Windows 使用说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.8/desktop/README.md) · [Linux 部署](docs/INSTALL.zh-CN.md) · [升级、备份与回退](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.8/deploy/README.md#运维) · [v0.11.8 源码](https://github.com/allexxex/EasyTier-Orbit/tree/v0.11.8) · [开发分支](https://github.com/allexxex/EasyTier-Orbit/tree/dev/0.11) · [历史版本](https://github.com/allexxex/EasyTier-Orbit/releases)
 
-Orbit 是独立项目，使用原版 [EasyTier](https://github.com/EasyTier/EasyTier) 内核。[上游对应源码](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/EasyTier-2a1d058-source.tar.gz)和[第三方许可](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.6/THIRD-PARTY-NOTICES.zip)随版本提供。反馈问题前，请隐去服务器地址、房间号、设备标识和凭据。
+Orbit 是独立项目，使用原版 [EasyTier](https://github.com/EasyTier/EasyTier) 内核。[上游对应源码](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.8/EasyTier-2a1d058-source.tar.gz)和[第三方许可](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.8/THIRD-PARTY-NOTICES.zip)随版本提供。反馈问题前，请隐去服务器地址、房间号、设备标识和凭据。
 
 ## 开发进度
 
-本分支的 [v0.11.8 说明](release/v0.11.8.md) 包含统一更新与网络冲突保护。新版本通过发布审批后，首页脚本及下载链接才会切换。
+本分支的 [v0.11.9 说明](release/v0.11.9.md) 介绍内核回退、真实连接测试和统一更新修复。首页下载链接将在发布审批通过后切换。
 
 ## 构建
 
-GitHub Actions 在 Windows x64 上构建便携 ZIP 和[轻量安装包](desktop/installer/README.md)，生成 SHA-256 清单，在 Linux 上构建 Web 和 Go 后端、执行测试。工作流每小时检查 EasyTier 官方稳定版。通过兼容性检查的版本会生成 Orbit 候选包，等待所有者审批后签名并发布。详见[发布说明](release/PUBLISH.md)和[构建工作流](.github/workflows/build.yml)。
+GitHub Actions 在 Windows x64 上构建便携 ZIP 和[轻量安装包](desktop/installer/README.md)，生成 SHA-256 清单，在 Linux 上构建 Web 和 Go 后端、执行测试。工作流每 20 分钟计划检查一次 EasyTier 官方稳定版，实际运行时间由 GitHub 调度。通过兼容性检查的版本会生成 Orbit 候选包，等待所有者审批后签名并发布。详见[发布说明](release/PUBLISH.md)和[构建工作流](.github/workflows/build.yml)。
 
 本地构建使用 Node.js 24、pnpm 12.28.0、Rust stable MSVC x64、Windows 构建工具和 PowerShell 7。以下命令从仓库根目录运行。
 
@@ -127,4 +129,4 @@ python3 -IB -m unittest discover -s deploy/tests
 python3 -IB deploy/pack.py
 ```
 
-以下为开发构建的离线备选方式。输出位于 `deploy/dist/0.11.8/`。Windows 解压 `Orbit-Hub-0.11.8-Xshell.zip`。上传所需的 `install-orbit.sh` 或 `install-relay.sh` 到服务器 `/root/`，再双击对应的 `Copy-Hub-Command.cmd` 或 `Copy-Relay-Command.cmd` 复制带校验的命令。旧版兼容向导保留在完整构建产物中。详见[安装指南](deploy/INSTALL.zh-CN.md)及[运维说明](deploy/README.md)。
+以下为开发构建的离线备选方式。输出位于 `deploy/dist/0.11.9/`。Windows 解压 `Orbit-Hub-0.11.9-Xshell.zip`。上传所需的 `install-orbit.sh` 或 `install-relay.sh` 到服务器 `/root/`，再双击对应的 `Copy-Hub-Command.cmd` 或 `Copy-Relay-Command.cmd` 复制带校验的命令。旧版兼容向导保留在完整构建产物中。详见[安装指南](deploy/INSTALL.zh-CN.md)及[运维说明](deploy/README.md)。

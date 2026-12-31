@@ -142,6 +142,19 @@ def make_plan(version, commit, archive, source, expected_archive_sha, root):
     rust_path = "desktop/src-tauri/src/versions.rs"
     package_path = "desktop/scripts/package.ps1"
     rust = (root / rust_path).read_text(encoding="utf8")
+    # A pre-v0.11.9 updater left only the original application files on disk.
+    # Carry forward pins from the trusted base revision, never from that backup.
+    previous = []
+    for key, pattern in (("BUNDLED_VERSION", r"2\.7\.[0-9]+(?:-nightly\.[0-9]{8})?"),
+                         ("BUNDLED_CORE", r"[0-9a-f]{64}"), ("BUNDLED_TUN", r"[0-9a-f]{64}")):
+        matches = re.findall(rf'^pub\(crate\) const {key}: &str = "({pattern})";$', rust, re.M)
+        check(len(matches) == 1, "missing or ambiguous Windows pin " + key)
+        previous.append(matches[0])
+    marker = "const BUNDLE_HISTORY: &[(&str, &str, &str)] = &[\n"
+    check(rust.count(marker) == 1, "missing or ambiguous Windows rollback pins")
+    row = '    ("{}", "{}", "{}"),\n'.format(*previous)
+    if previous != [version, digest(core), TUN_SHA] and row not in rust:
+        rust = rust.replace(marker, marker + row)
     rust = replace_once(rust, r"^// Upstream full Windows (?:development|stable) build, exact commit [0-9a-f]{40}\.$",
                         f"// Upstream full Windows stable build, exact commit {commit}.")
     for key, value in (("BUNDLED_CORE", digest(core)), ("BUNDLED_VERSION", version)):

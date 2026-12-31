@@ -144,6 +144,26 @@ async fn official_core_ws() {
         "da7eb2d24b5416f3d3407636949e964a0750e3f9dc53a828cb6799a57ead445d"
     ]
     .contains(&hash.as_str()));
+    core_ws(&binary).await;
+}
+
+#[tokio::test]
+#[ignore = "requires DER fixtures, prepared Orbit bundle and built Orbit executable"]
+async fn bundled_core_ws() {
+    use crate::versions::{BUNDLED_CORE, BUNDLED_TUN};
+
+    let runtime = std::path::PathBuf::from(env::var_os("ORBIT_CORE_BUNDLE_DIR").unwrap())
+        .join("bundled-core");
+    // Hold the release pins on both files for the lifetime of the real core.
+    let _locks = crate::engine::verify_pins(
+        &runtime,
+        &[("easytier-core.exe", BUNDLED_CORE), ("wintun.dll", BUNDLED_TUN)],
+    )
+    .expect("bundled core and driver must match the candidate pins");
+    core_ws(&runtime.join("easytier-core.exe")).await;
+}
+
+async fn core_ws(binary: &std::path::Path) {
     let (acceptor, pin) = fixture();
     let server = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -163,7 +183,7 @@ async fn official_core_ws() {
     )
     .unwrap();
     let core = spawn(
-        &binary,
+        binary,
         &workspace.0,
         &mut env,
         &job,

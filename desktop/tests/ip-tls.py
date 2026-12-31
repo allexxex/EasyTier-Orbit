@@ -2,8 +2,8 @@
 
 Requires PowerShell 7, the offline Cargo cache and a built desktop UI.
 No certificate is imported into Windows. Set --installed for the installed
-feature flag. Pass --core and --gateway together for the optional
-official-core WS test against a locally built Orbit executable.
+feature flag. Pass --gateway with --bundle (the prepared bundle root)
+or --core (a legacy official executable) to test through Orbit.
 """
 import argparse
 import os
@@ -45,11 +45,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--installed", action="store_true")
     parser.add_argument("--release", action="store_true")
-    parser.add_argument("--core", type=Path)
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument("--core", type=Path)
+    runtime.add_argument("--bundle", type=Path)
     parser.add_argument("--gateway", type=Path)
     args = parser.parse_args()
-    if bool(args.core) != bool(args.gateway):
-        parser.error("--core and --gateway are used together")
+    if bool(args.core or args.bundle) != bool(args.gateway):
+        parser.error("--gateway requires either --core or --bundle and vice versa")
     crate = Path(__file__).resolve().parents[1] / "src-tauri"
     command = ["cargo", "test", "--offline", "--locked"]
     if args.release:
@@ -62,9 +64,13 @@ def main() -> None:
     ]
     with tempfile.TemporaryDirectory(prefix="orbit-ip-") as tmp:
         env = {**os.environ, **fixtures(Path(tmp))}
-        if args.core:
-            env["ORBIT_TEST_CORE"] = str(args.core.resolve(strict=True))
+        if args.gateway:
             env["ORBIT_TEST_GATEWAY"] = str(args.gateway.resolve(strict=True))
+        if args.bundle:
+            env["ORBIT_CORE_BUNDLE_DIR"] = str(args.bundle.resolve(strict=True))
+            tests.append("engine::bridge::tests::bundled_core_ws")
+        elif args.core:
+            env["ORBIT_TEST_CORE"] = str(args.core.resolve(strict=True))
             tests.append("engine::bridge::tests::official_core_ws")
         result = subprocess.run(
             [*command, "--", "--ignored", "--exact", "--test-threads=1", *tests],

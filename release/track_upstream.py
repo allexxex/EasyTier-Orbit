@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "release"))
@@ -33,7 +34,19 @@ def git(*args):
 
 
 def api(repo, path):
-    return json.loads(subprocess.check_output(["gh", "api", "repos/" + repo + "/" + path], timeout=90))
+    """Retry only read-only lookups. A failed push or dispatch is never replayed here."""
+    command = ["gh", "api", "repos/" + repo + "/" + path]
+    for delay in (2, 8, None):
+        try:
+            return json.loads(subprocess.check_output(command, timeout=45, stderr=subprocess.PIPE))
+        except subprocess.CalledProcessError as error:
+            status = re.search(rb"HTTP (\d{3})", error.stderr or b"")
+            if delay is None or (status and int(status[1]) not in (408, 429, 500, 502, 503, 504)):
+                raise
+        except subprocess.TimeoutExpired:
+            if delay is None:
+                raise
+        time.sleep(delay)
 
 
 def number(version):

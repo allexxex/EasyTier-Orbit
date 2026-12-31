@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -46,6 +47,17 @@ class Tracker(unittest.TestCase):
                   patch.object(t, "output"), patch.dict(os.environ, RESERVED="[]")):
             p.start()
             self.addCleanup(p.stop)
+
+    def test_retries_transient_reads_but_never_access_denied(self):
+        def error(code):
+            return subprocess.CalledProcessError(1, "gh api", stderr=f"gh: HTTP {code}".encode())
+        with patch.object(t.time, "sleep") as pause, patch.object(subprocess, "check_output",
+                    side_effect=[error(503), subprocess.TimeoutExpired("gh", 45), b"[]", error(403)]) as run:
+            self.assertEqual(t.api(t.OFFICIAL, "releases"), [])
+            self.assertEqual([c.args[0] for c in pause.call_args_list], [2, 8])
+            with self.assertRaises(subprocess.CalledProcessError):
+                t.api(t.REPO, "actions/artifacts")
+            self.assertEqual(run.call_count, 4)
 
     def test_filters_orders_and_rejects_ambiguity(self):
         rows = [upstream("2.7.10"), upstream("2.7.3-rc.2"), upstream("2.8.0"),

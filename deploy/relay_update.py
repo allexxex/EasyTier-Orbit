@@ -348,7 +348,16 @@ def activate(plan, program, core, images):
 
 def perform(policy, state, plan, binding):
     relay = upstream.relay_candidate(ctl.VERSION, policy["channel"])
-    core = upstream.core_candidate(core_metadata()["version"])
+    installed = core_metadata()["version"]
+    try:
+        core = upstream.core_candidate(installed)
+    except (OSError, ValueError, Problem):
+        # A signed agent fix can run on the verified, installed core. Never
+        # hide an unavailable catalog as "up to date" on a core-only check.
+        if not relay:
+            raise
+        print("[Orbit] relay-update core_catalog_failed")
+        core = None
     if not (relay or core):
         return "up_to_date"
     if relay:
@@ -358,7 +367,15 @@ def perform(policy, state, plan, binding):
     if policy["action"] == "check":
         return "available"
     program = stage(unpack(upstream.relay_download(relay), relay)) if relay else None
-    images = upstream.core_download(core, list(node.BINARIES)) if core else None
+    images = None
+    if core:
+        try:
+            images = upstream.core_download(core, list(node.BINARIES))
+        except (OSError, ValueError, Problem):
+            if not program:
+                raise
+            print("[Orbit] relay-update core_download_failed")
+            core = None
     require(node.installed()[1].conf == plan.conf, DRIFT)
     node.health(plan)
     # Reconfirm the lease after potentially slow downloads. A rotated token,
@@ -367,7 +384,8 @@ def perform(policy, state, plan, binding):
     result = activate(plan, program, core, images)
     if result == "updated":
         state.pop("available", None)
-        state.pop("core_available", None)
+        if core:
+            state.pop("core_available", None)
     return result
 
 

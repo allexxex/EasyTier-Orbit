@@ -117,8 +117,10 @@ jobs:
         run: |
           ./desktop/scripts/build.ps1
           cargo test --locked --offline --release --manifest-path desktop/src-tauri/Cargo.toml
-      - name: Verify IP certificate trust and encrypted configuration delivery on loopback
-        run: python -IB desktop/tests/ip-tls.py --release
+      - name: Verify IP trust and the bundled EasyTier core through Orbit on loopback
+        run: |
+          $gateway = Join-Path $env:CARGO_TARGET_DIR 'release\easytier-orbit.exe'
+          python -IB desktop/tests/ip-tls.py --release --bundle "$env:ORBIT_CORE_BUNDLE_DIR" --gateway "$gateway"
       - name: Check ZIP contents, checksums and import guards
         run: ./desktop/tests/package.ps1 -ArchiveOnly
       - name: Build and verify the per-user Lite installer
