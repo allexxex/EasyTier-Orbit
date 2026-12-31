@@ -1,10 +1,21 @@
 # EasyTier Orbit
 
-用房间号组建虚拟局域网。玩家在 Windows 客户端加入房间，管理员在 Web 面板里管理设备、分配虚拟 IP、设置访问规则和中继。
+[English](README.en.md) · [界面预览](#界面预览) · [加入房间](#加入房间) · [一键部署](#一键部署) · [MIT 许可证](LICENSE)
 
-**[下载 Windows 安装版](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/EasyTier-Orbit-0.11.9-Lite-Setup-x64.exe)** · [便携版 ZIP](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/EasyTier-Orbit-0.11.9-win-x64.zip) · [一键部署](#一键部署) · [版本说明](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.11.9) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)
+EasyTier Orbit 是一个基于 [EasyTier](https://github.com/EasyTier/EasyTier) 的自建游戏联机平台。玩家在 Windows 上输入房间号，就能和朋友通过虚拟局域网联机。房主可以在自己的 Debian 服务器上部署管理面板和中继。
 
-当前公开测试版为 **v0.11.9**。Windows x64 客户端已内置 EasyTier 内核与 Wintun，安装包暂未签名。[下载校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/SHA256SUMS)
+**[下载 Windows 安装版](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/EasyTier-Orbit-0.11.9-Lite-Setup-x64.exe)** · [便携版 ZIP](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/EasyTier-Orbit-0.11.9-win-x64.zip) · [版本说明](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.11.9) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)
+
+当前公开测试版为 **v0.11.9**。Windows x64 客户端内置 EasyTier 内核与 Wintun。自动更新清单已签名，安装器暂无代码签名。[下载校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/SHA256SUMS)
+
+## 界面预览
+
+| Windows 客户端 | Web 管理面板 |
+| :--- | :--- |
+| [![客户端同时连接两个游戏房间，分别显示虚拟 IP、在线人数和链路延迟](docs/images/orbit-windows.png)](docs/images/orbit-windows.png) | [![管理面板中的房间大厅、各房间网段和待分配设备](docs/images/orbit-web.png)](docs/images/orbit-web.png) |
+| 同时连接多个房间，查看链路延迟和网段冲突提示。 | 为房间分配独立网段，管理设备权限和多台中继。 |
+
+点击截图可放大，图中为本地演示数据。
 
 ## 加入房间
 
@@ -88,4 +99,10 @@ bash /root/install-orbit.sh --archive /root/et-orbit-0.11.9-linux-amd64.tar.gz
 
 [Windows 使用说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.9/desktop/README.md) · [Linux 部署](docs/INSTALL.zh-CN.md) · [升级、备份与回退](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.9/deploy/README.md#运维) · [v0.11.9 源码](https://github.com/allexxex/EasyTier-Orbit/tree/v0.11.9) · [开发分支](https://github.com/allexxex/EasyTier-Orbit/tree/dev/0.11) · [历史版本](https://github.com/allexxex/EasyTier-Orbit/releases)
 
-Orbit 是独立项目，使用原版 [EasyTier](https://github.com/EasyTier/EasyTier) 内核。[上游对应源码](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/EasyTier-2a1d058-source.tar.gz)和[第三方许可](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/THIRD-PARTY-NOTICES.zip)随版本提供。反馈问题前，请隐去服务器地址、房间号、设备标识和凭据。
+反馈问题前，请隐去服务器地址、房间号、设备标识和凭据。
+
+## 许可证
+
+EasyTier Orbit 由社区独立维护。Orbit 自有代码采用 [MIT 许可证](LICENSE)。
+
+EasyTier 内核、Wintun 和其他第三方组件保留各自的许可证。[上游对应源码](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/EasyTier-2a1d058-source.tar.gz)和[第三方许可](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/THIRD-PARTY-NOTICES.zip)随版本提供。
