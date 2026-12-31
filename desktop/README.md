@@ -101,3 +101,31 @@ Windows 管理控制台在新建房间时会避开本机已占用的网段。此
 在设置中打开网络诊断，可查看不同服务器的状态和导出诊断摘要。提交 [Issue](https://github.com/allexxex/EasyTier-Orbit/issues) 前请自行复核内容，不要公开密码、房间号、令牌、设备标识、私人地址或完整配置。
 
 这是独立项目，与 EasyTier 官方发行版分开维护。第三方材料见压缩包内的 `notices` 文件夹。
+
+## Orbit 许可证
+
+以下许可适用于 Orbit 自有代码。EasyTier 内核、Wintun 和其他第三方组件分别按其原有许可提供。
+
+```text
+MIT License
+
+Copyright (c) 2026 allexxex
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
