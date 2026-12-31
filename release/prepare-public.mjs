@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Offline packaging only. The release signer and network credentials stay out of this step.
 import { createHash, createPublicKey, verify } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
@@ -10,8 +10,14 @@ const publicKey = createPublicKey({
   type: 'spki',
   key: Buffer.from('302a300506032b6570032100d7a8920e5090bb19bd521d91fc4fdda6aa3c2cef8b0f54edb452abfe83cdad3b', 'hex'),
 })
-const sourceName = 'EasyTier-2a1d058-source.tar.gz'
-const sourceHash = '10908a8a5095a19ef47f252a1aed036a252c7632422c4c7a49dbb96882ffaea6'
+const lock = new URL('./windows-bundle.json', import.meta.url)
+const pins = existsSync(lock) ? JSON.parse(readFileSync(lock, 'utf8')) : {
+  commit: '2a1d058095a2dc265343efb611beaace529c5f2d',
+  source_sha256: '10908a8a5095a19ef47f252a1aed036a252c7632422c4c7a49dbb96882ffaea6',
+}
+if (!/^[a-f0-9]{40}$/.test(pins.commit) || !/^[a-f0-9]{64}$/.test(pins.source_sha256)) throw Error('Invalid source pins')
+const sourceName = 'EasyTier-' + pins.commit.slice(0, 7) + '-source.tar.gz'
+const sourceHash = pins.source_sha256
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const check = (ok, message) => { if (!ok) throw Error(message) }
 
