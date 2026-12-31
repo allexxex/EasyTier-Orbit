@@ -8,6 +8,12 @@ EasyTier Orbit 是一个基于 [EasyTier](https://github.com/EasyTier/EasyTier) 
 
 当前公开测试版为 **v0.11.9**。Windows x64 客户端内置 EasyTier 内核与 Wintun。自动更新清单已签名，安装器暂无代码签名。[下载校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/SHA256SUMS)
 
+## Windows 安装前检查
+
+**v0.11.9 的 Lite 安装版和便携 ZIP 都不含运行库。** 缺少组件时，请先安装微软的 [WebView2 Evergreen x64](https://developer.microsoft.com/microsoft-edge/webview2/#download) 和 [Visual C++ v14 x64](https://aka.ms/vc14/vc_redist.x64.exe)。如果启动时找不到 `VCRUNTIME140.dll` 或 `VCRUNTIME140_1.dll`，请安装或修复 VC++ x64。
+
+[微软说明](https://learn.microsoft.com/zh-cn/microsoft-edge/webview2/concepts/distribution)指出，Windows 11 自带 WebView2，大多数 Windows 10 设备也已安装。精简、长期离线或受组织策略限制的系统可能缺少它。Windows 版本不能保证已装 [VC++ 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)。Debian 主控和中继均不需要这两项。
+
 ## 界面预览
 
 | Windows 客户端 | Web 管理面板 |
