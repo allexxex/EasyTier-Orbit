@@ -19,7 +19,7 @@ SetOverwrite off
 !define BASE "$LOCALAPPDATA\Programs\EasyTier Orbit"
 
 Name "EasyTier Orbit"
-OutFile "Lite.exe"
+OutFile "OrbitBuilt.exe"
 InstallDir "$LOCALAPPDATA\Programs\EasyTier Orbit"
 BrandingText "EasyTier Orbit  ·  ${VERSION}"
 VIProductVersion "${VERSION}.0"
@@ -27,16 +27,16 @@ VIAddVersionKey "ProductName" "EasyTier Orbit"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "EasyTier Orbit"
-VIAddVersionKey "FileDescription" "EasyTier Orbit ${VERSION} x64 轻量安装程序"
+VIAddVersionKey "FileDescription" "EasyTier Orbit ${VERSION} x64 安装程序（含 WebView2）"
 
 !define MUI_ICON "orbit.ico"
 !define MUI_UNICON "orbit.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 EasyTier Orbit"
-!define MUI_WELCOMEPAGE_TEXT "Windows x64  ·  v${VERSION}$\r$\n$\r$\n支持首次安装、同版本修复和升级。重装会保留设置、设备身份和自行导入的内核，不能降级。$\r$\n$\r$\n已内置 EasyTier 内核和 Wintun。需要系统提供 WebView2 和 Visual C++ x64 运行库。$\r$\n$\r$\n请先从托盘退出客户端。"
+!define MUI_WELCOMEPAGE_TEXT "Windows x64  ·  v${VERSION}$\r$\n$\r$\n支持首次安装、同版本修复和升级。重装会保留设置、设备身份和自行导入的内核，不能降级。$\r$\n$\r$\n内置 EasyTier、Wintun 和 WebView2 离线安装程序。缺少 WebView2 时将自动安装。VC++ x64 需单独安装，缺少时会提示。$\r$\n$\r$\n请先从托盘退出客户端。"
 !define MUI_FINISHPAGE_TITLE "安装完成"
-!define MUI_FINISHPAGE_TEXT "请在开始菜单中打开 EasyTier Orbit。$\r$\n$\r$\n原有设置和设备身份已保留，启动时可能恢复此前的连接。若缺少系统运行库，请先安装运行库。"
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "请先从托盘退出 EasyTier Orbit。卸载将移除轻量版和开始菜单快捷方式，保留用户配置、设备身份、自行导入的内核和其他文件。"
+!define MUI_FINISHPAGE_TEXT "请在开始菜单中打开 EasyTier Orbit。$\r$\n$\r$\n原有设置和设备身份已保留，启动时可能恢复此前的连接。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "请先从托盘退出 EasyTier Orbit。卸载将移除 Orbit 和开始菜单快捷方式，保留用户配置、设备身份、自行导入的内核和其他文件。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -86,27 +86,82 @@ Function un.onInit
   !insertmacro Init
 FunctionEnd
 
-; Only an interactive install may offer links. Never launch a downloaded binary.
-Function OfferRuntimes
-  IfSilent done
-  SetRegView 32
-  ReadRegStr $0 HKLM "${EDGEKEY}" "pv"
-  ${If} $0 == ""
-  ${OrIf} $0 == "0.0.0.0"
-    ReadRegStr $0 HKCU "${EDGEKEY}" "pv"
+!macro CheckEdge hive
+  ReadRegStr $0 ${hive} "${EDGEKEY}" "pv"
+  ${If} $0 != ""
+  ${AndIf} $0 != "0.0.0.0"
+    StrLen $1 $0
+    System::Call 'shlwapi::StrSpnW(w r0, w "0123456789.")i.r2'
+    ${If} $1 = $2
+      ${VersionCompare} "$0" "0.0.0.0" $3
+      ${If} $3 == 1
+        StrCpy $WebReady 1
+        Goto found
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
-  SetRegView 64
-  ${If} $0 == ""
-  ${OrIf} $0 == "0.0.0.0"
-    MessageBox MB_YESNO|MB_ICONQUESTION "未检测到 WebView2 运行库。打开微软官方下载页？请选择 Evergreen 运行库并完成安装。" IDNO +2
-    ExecShell "open" "https://developer.microsoft.com/microsoft-edge/webview2/#download"
-  ${EndIf}
-  IfFileExists "$WINDIR\Sysnative\vcruntime140.dll" 0 missing
-  IfFileExists "$WINDIR\Sysnative\vcruntime140_1.dll" done
-  missing:
-    MessageBox MB_YESNO|MB_ICONQUESTION "未检测到完整的 Visual C++ x64 运行库。通过浏览器下载微软安装程序？下载后请自行运行。" IDNO done
-    ExecShell "open" "https://aka.ms/vc14/vc_redist.x64.exe"
+!macroend
+
+Var VCReady
+Var WebReady
+Var WebExit
+
+; Orbit is x64, while makensis emits an x86 loader. Inspect the native DLLs
+; that the release executable actually imports, never the 32-bit copies.
+Function DetectVC
+  StrCpy $VCReady 0
+  ClearErrors
+  GetDLLVersion "$WINDIR\Sysnative\vcruntime140.dll" $0 $1
+  IfErrors done
+  GetDLLVersion "$WINDIR\Sysnative\vcruntime140_1.dll" $0 $1
+  IfErrors done
+  StrCpy $VCReady 1
   done:
+  ClearErrors
+FunctionEnd
+
+; Microsoft documents both the machine and current-user EdgeUpdate keys.
+Function DetectWebView
+  StrCpy $WebReady 0
+  SetRegView 32
+  !insertmacro CheckEdge HKLM
+  !insertmacro CheckEdge HKCU
+  found:
+  SetRegView 64
+  ClearErrors
+FunctionEnd
+
+Function EnsureRuntimes
+  check_vc:
+    Call DetectVC
+    StrCmp $VCReady 1 check_web
+    IfSilent missing_vc
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION "缺少 Microsoft Visual C++ v14 x64 运行库。安装包未包含此组件。$\r$\n$\r$\n打开微软官方下载页？安装 x64 版本后，请返回这里重试。选择“否”将停止安装，原程序和数据保持不变。" IDNO missing_vc
+    ExecShell "open" "https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist"
+    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "请在微软页面下载并安装 x64 版 VC++ 运行库，完成后点击“重试”。" IDRETRY check_vc
+  missing_vc:
+    SetErrorLevel 71
+    Abort "未检测到 VC++ v14 x64 运行库。请从微软安装后重试。"
+  check_web:
+    Call DetectWebView
+    StrCmp $WebReady 1 done
+    DetailPrint "正在安装内置的 Microsoft Edge WebView2 运行库…"
+    InitPluginsDir
+    ClearErrors
+    SetOutPath "$PLUGINSDIR"
+    IfErrors failed
+    File "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+    IfErrors failed
+    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstallerX64.exe" /silent /install' $WebExit
+    IfErrors failed
+    Call DetectWebView
+    StrCmp $WebReady 1 done
+  failed:
+    SetOutPath "$TEMP"
+    !insertmacro Stop 72 "WebView2 安装未完成。请检查磁盘空间和系统安装策略，或从微软安装 WebView2 Evergreen x64 后重试。原程序和数据保持不变。"
+  done:
+    SetOutPath "$TEMP"
+    ClearErrors
 FunctionEnd
 
 Var AppMutex
@@ -114,6 +169,7 @@ Var Registered
 Var Highest
 Var HistoryVersion
 Var OldDisplay
+Var OldName
 Var OldInstall
 Var OldSize
 Var Stage
@@ -191,6 +247,7 @@ Function ${prefix}ReadHighest
   ${If} $Registered == 1
     ; DisplayVersion advances on in-app updates. InstallVersion belongs
     ; to the uninstaller and is absent on installations through v0.11.6.
+    ReadRegStr $OldName HKCU "${KEY}" "DisplayName"
     ReadRegStr $OldDisplay HKCU "${KEY}" "DisplayVersion"
     StrCpy $0 $OldDisplay
     Call ${prefix}IncludeVersion
@@ -449,6 +506,16 @@ Section "EasyTier Orbit"
   StrCpy $DirtyKey 0
   StrCpy $CreatedCore 0
   StrCpy $CreatedNotices 0
+  ; Validate version, registration, existing paths and active process first.
+  ; A rejected downgrade must never invoke a Microsoft installer.
+  StrCpy $1 "$INSTDIR.${VERSION}.installing"
+  System::Call 'kernel32::GetFileAttributesW(w r1)i.r2 ?e'
+  Pop $3
+  ${If} $2 != -1
+  ${OrIf} $3 != 2
+    Goto occupied
+  ${EndIf}
+  Call EnsureRuntimes
   !insertmacro BeginStage
   ClearErrors
   !include "files.nsh"
@@ -470,13 +537,13 @@ Section "EasyTier Orbit"
   ClearErrors
   ${If} $Registered == 0
     WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
-    WriteRegStr HKCU "${KEY}" "DisplayName" "EasyTier Orbit (Lite)"
     WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\${APP}"
     WriteRegStr HKCU "${KEY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
     WriteRegStr HKCU "${KEY}" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
     WriteRegDWORD HKCU "${KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
   ${EndIf}
+  WriteRegStr HKCU "${KEY}" "DisplayName" "EasyTier Orbit"
   WriteRegStr HKCU "${KEY}" "InstallVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegDWORD HKCU "${KEY}" "EstimatedSize" ${KIB}
@@ -490,7 +557,6 @@ Section "EasyTier Orbit"
     Call KeepPreviousCore
   ${EndIf}
   Call CleanStage
-  Call OfferRuntimes
   SetErrorLevel 0
   Goto done
 
@@ -506,6 +572,11 @@ Section "EasyTier Orbit"
           DeleteRegValue HKCU "${KEY}" "InstallVersion"
         ${Else}
           WriteRegStr HKCU "${KEY}" "InstallVersion" "$OldInstall"
+        ${EndIf}
+        ${If} $OldName == ""
+          DeleteRegValue HKCU "${KEY}" "DisplayName"
+        ${Else}
+          WriteRegStr HKCU "${KEY}" "DisplayName" "$OldName"
         ${EndIf}
         WriteRegStr HKCU "${KEY}" "DisplayVersion" "$OldDisplay"
         WriteRegDWORD HKCU "${KEY}" "EstimatedSize" $OldSize

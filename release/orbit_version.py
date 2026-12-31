@@ -34,7 +34,15 @@ ANCHORS = {
 
 def release_notes(version: str, upstream: str) -> str:
     base = f"{REPO}/releases/download/v{version}"
-    return f"""**[Windows 安装版]({base}/EasyTier-Orbit-{version}-Lite-Setup-x64.exe)** · [便携版]({base}/EasyTier-Orbit-{version}-win-x64.zip) · [主控升级包]({base}/et-orbit-{version}-linux-amd64.tar.gz) · [校验清单]({base}/SHA256SUMS)
+    return f"""**[Windows 安装版]({base}/EasyTier-Orbit-{version}-Setup-x64.exe)** · [便携版]({base}/EasyTier-Orbit-{version}-win-x64.zip) · [主控升级包]({base}/et-orbit-{version}-linux-amd64.tar.gz) · [校验清单]({base}/SHA256SUMS)
+
+### Windows 安装前检查
+
+- **安装版**含 WebView2 Evergreen x64 离线安装程序。系统已有 WebView2 时会跳过安装，缺少时自动补装。
+- **便携 ZIP** 不含 WebView2。请完整解压后运行，缺少时先安装 [WebView2 Evergreen x64](https://developer.microsoft.com/microsoft-edge/webview2/#download)。
+- **两种版本均不含 VC++ x64**，已有运行库时无需重复安装。如果安装器提示缺少运行库，或启动时找不到 `VCRUNTIME140.dll`、`VCRUNTIME140_1.dll`，请安装微软的 [Visual C++ v14 x64](https://aka.ms/vc14/vc_redist.x64.exe)，再点「重试」或重新启动客户端。离线电脑请提前下载。
+
+[微软说明](https://learn.microsoft.com/zh-cn/microsoft-edge/webview2/concepts/distribution)指出，Windows 11 自带 WebView2，大多数 Windows 10 设备也已安装。精简、长期离线或受组织策略限制的系统可能缺少它。Windows 版本不能保证已装 [VC++ 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)。Debian 主控和中继均不需要这两项。
 
 ### EasyTier 内核更新
 

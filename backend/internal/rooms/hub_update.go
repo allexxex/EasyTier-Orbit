@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const hubVersion = "0.11.9"
+const hubVersion = "0.11.10"
 
 var updateVersion = regexp.MustCompile("^(?:0\\.11\\.(?:0|[1-9][0-9]{0,2}))$")
 

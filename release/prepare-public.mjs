@@ -133,17 +133,25 @@ function main(args) {
   }
   const signed = read(source, 'hub-update.json', 8192)
   const m = manifest(signed)
-  const names = new Set(['EasyTier-Orbit-' + m.version + '-Lite-Setup-x64.exe',
-    'EasyTier-Orbit-' + m.version + '-win-x64.zip', m.archive, 'hub-update.json',
-    sourceName, 'THIRD-PARTY-NOTICES.zip'])
+  const patch = Number(m.version.split('.')[2])
+  const prefix = 'EasyTier-Orbit-' + m.version + '-'
+  const setup = prefix + (patch >= 10 ? 'Setup-x64.exe' : 'Lite-Setup-x64.exe')
+  const windowsName = prefix + 'win-x64.zip'
+  const names = new Set([setup, windowsName, m.archive, 'hub-update.json', sourceName, 'THIRD-PARTY-NOTICES.zip'])
   const nodeName = 'et-orbit-node-' + m.version + '-linux-amd64.tar.gz'
-  const windowsName = 'EasyTier-Orbit-' + m.version + '-win-x64.zip'
-  const managed = Number(m.version.split('.')[2]) >= 8
+  const managed = patch >= 8
   if (managed) for (const name of [nodeName, 'relay-update.json', 'windows-update.json']) names.add(name)
+  if (patch >= 10) {
+    for (const name of checks.keys())
+      check(names.has(name) || name === 'install-relay.sh', 'Unexpected candidate file: ' + name)
+    for (const name of readdirSync(source))
+      check(checks.has(name) || name === 'SHA256SUMS', 'Unlisted candidate file: ' + name)
+  }
   const files = new Map()
   let relay
   for (const [name, expected] of checks) {
-    const bytes = name === 'hub-update.json' ? signed : read(source, name)
+    const limit = patch >= 10 ? (name === setup ? 512 : 128) * 1024 ** 2 : undefined
+    const bytes = name === 'hub-update.json' ? signed : read(source, name, limit)
     check(sha(bytes) === expected, 'SHA256SUMS mismatch: ' + name)
     if (names.has(name)) files.set(name, bytes)
     if (name === 'install-relay.sh') relay = bytes

@@ -2,7 +2,11 @@
 
 Windows x64 安装程序复用同版本便携 ZIP。使用当前用户权限，安装到 `%LOCALAPPDATA%\Programs\EasyTier Orbit`，创建开始菜单快捷方式和系统卸载入口。安装结束不会启动客户端、安装后台服务或连接服务器。
 
-需要系统提供 WebView2 和 Visual C++ x64 运行库。交互式安装检测到运行库缺失时会询问是否打开微软的下载链接。静默安装 `/S` 不会打开链接，运行库需另行准备。候选安装包自带固定上游开发内核及 Wintun；可在设置中切换已核验的版本，旧 core 目录保留。
+自 v0.11.10 起，Windows 仅提供一种 `Setup-x64.exe`，内置 EasyTier、Wintun 和微软签名的 WebView2 Evergreen x64 离线安装程序。便携 ZIP 和应用内更新不含运行库。
+
+[微软说明](https://learn.microsoft.com/zh-cn/microsoft-edge/webview2/concepts/distribution)指出，Windows 11 自带 WebView2，大多数 Windows 10 设备也已安装。精简、长期离线或受组织策略限制的系统可能缺少它。Windows 版本不能保证已装 [VC++ 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)。Debian 主控和中继均不需要这两项。
+
+安装器先检查 x64 的 `VCRUNTIME140.dll` 和 `VCRUNTIME140_1.dll`。缺少时可选择打开微软页面，安装 [Visual C++ v14 x64](https://aka.ms/vc14/vc_redist.x64.exe) 后点「重试」。安装包不含 VC++，不会自动下载安装它。静默安装不打开浏览器。若系统缺少 WebView2，安装器会从临时目录执行内置程序，再检查安装结果。卸载 Orbit 时保留共享运行库。
 
 ### 修复、升级与保留数据
 
@@ -31,18 +35,21 @@ Windows x64 安装程序复用同版本便携 ZIP。使用当前用户权限，�
 | 68 | 已阻止降级，请改用同版或更高版本 |
 | 69 | 无法识别版本记录，请先核实安装信息 |
 | 70 | 未能完整恢复，请保留临时备份目录 |
+| 71 | 缺少 VC++ v14 x64，请安装后重试 |
+| 72 | WebView2 安装未完成，请检查空间及安装策略，或从微软安装 WebView2 Evergreen x64 |
 
 ### 构建与校验
 
 在仓库根目录执行 `./desktop/scripts/build.ps1` 和 `./desktop/tests/package.ps1 -ArchiveOnly` 后，以 Python 3.11+、PowerShell 7、7-Zip 和 [NSIS 3.11 原版 ZIP](https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip) 进行打包。构建脚本在解压前校验固定的 NSIS SHA-256。两份 NSIS 声明与十七个便携文件逐个校验，发布目录为 `desktop/release/<版本号>/publish/`。
 
 ```powershell
-python -IB desktop/installer/lite.py --nsis .\nsis-3.11.zip
+$runtimes = ./desktop/installer/fetch-runtimes.ps1 -Destination (Join-Path $env:TEMP 'orbit-webview2')
+python -IB desktop/installer/lite.py --nsis .\nsis-3.11.zip --runtimes "$runtimes"
 ./desktop/tests/lite.ps1 -NsisZip .\nsis-3.11.zip
 python -IB desktop/tests/lite-reinstall.py --nsis .\nsis-3.11.zip
 ```
 
-重装测试会把安装位置、开始菜单、互斥量和所有注册表写入重定向到临时测试环境，使用两个带版本信息的模拟客户端。此流程独立于旧版 `build.py` 和 `-Installer` 本地测试目标。
+重装测试会把安装位置、开始菜单、互斥量和所有注册表写入重定向到临时测试环境，使用两个带版本信息的模拟客户端和模拟 WebView2 安装器，不会安装系统运行库。此流程独立于旧版 `build.py` 和 `-Installer` 本地测试目标。
 
 ## EasyTier Orbit 0.8.0 本地 Windows 安装包（历史记录）
 

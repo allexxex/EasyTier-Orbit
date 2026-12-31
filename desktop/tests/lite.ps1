@@ -16,7 +16,7 @@ if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $OutputName.Split('-')[0] 
 $release = Join-Path $desktop "release/$OutputName"
 $publish = Join-Path $release 'publish'
 $archive = "EasyTier-Orbit-$version-win-x64.zip"
-$installer = "EasyTier-Orbit-$version-Lite-Setup-x64.exe"
+$installer = "EasyTier-Orbit-$version-Setup-x64.exe"
 $setup = Join-Path $publish $installer
 $seven = (Get-Command -Name $SevenZip -CommandType Application | Select-Object -First 1).Source
 $nsis = (Get-Item -LiteralPath $NsisZip).FullName
@@ -98,6 +98,10 @@ function Get-OrbitSetupDigest([string]$Name) {
     } finally { $proc.Dispose() }
 }
 
+$runtimeName = 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+$pins = Get-Content -LiteralPath (Join-Path $desktop 'installer/runtimes.json') -Raw | ConvertFrom-Json -AsHashtable
+if ($pins.Count -ne 1 -or $pins.Keys -cnotcontains $runtimeName) { throw 'Expected only the pinned WebView2 installer' }
+$plugins['$PLUGINSDIR\' + $runtimeName] = $pins[$runtimeName].sha256.ToUpperInvariant()
 $listing = & $seven l -slt -sccUTF-8 -- $setup
 if ($LASTEXITCODE -or $listing -cnotcontains 'Type = Nsis' -or $listing -cnotcontains 'Method = Deflate') {
     throw 'Expected an NSIS setup with zlib compression'
@@ -120,4 +124,4 @@ foreach ($name in $expected.Keys) {
         throw "Missing or altered NSIS payload $name"
     }
 }
-Write-Output 'PASS exact Lite payload matches all seventeen portable files and both NSIS licenses'
+Write-Output 'PASS installer matches all seventeen portable files, both NSIS licenses and the WebView2 offline package'

@@ -1,7 +1,8 @@
-"""Exercise the real Lite installer in an isolated, disposable Windows profile.
+"""Exercise the Windows installer in an isolated, disposable Windows profile.
 
 Only the NSIS source copy under the test directory is compiled. Both app
-versions are tiny inert PE fixtures. Never execute a release setup here.
+versions are tiny inert PE fixtures. The mock WebView2 installer can only
+write a version string under a disposable HKCU key. No real runtime is used.
 """
 import argparse
 from contextlib import contextmanager, redirect_stdout
@@ -27,6 +28,8 @@ OLD, NEW = "0.11.9", "0.11.10"
 VIEW = winreg.KEY_WOW64_64KEY
 HKCU = winreg.HKEY_CURRENT_USER
 APP = "easytier-orbit.exe"
+WEBVIEW = "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+WEB_VERSION = "159.0.4402.78"
 HIDDEN = dict(creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL, timeout=60)
 
 
@@ -44,6 +47,15 @@ def redirect(root, keys):
         source, count = re.subn(rf'^!define {key} "[^"]+"', lambda _: f'!define {key} "{subkey}"',
                                 source, flags=re.M)
         assert count == 1, f"missing installer redirection: {key}"
+    detect_vc = '''Function DetectVC
+  SetRegView 64
+  ReadRegDWORD $VCReady HKCU "${EDGEKEY}" "VCReady"
+FunctionEnd'''
+    source, count = re.subn(r"^Function DetectVC\s*\n.*?^FunctionEnd\b", lambda _: detect_vc,
+                            source, flags=re.M | re.S)
+    assert count == 1 and "Microsoft\\EdgeUpdate" not in source
+    # Silent tests must never start a browser, even if a prompt regresses.
+    source = re.sub(r"^[ \t]*ExecShell\b[^\n]*", "  Abort", source, flags=re.M | re.I)
     for token in ("$LOCALAPPDATA", "$SMPROGRAMS", "EasyTierOrbitLiteInstaller",
                   "io.etorbit.desktop-sim"):
         assert token in source, f"missing installer redirection: {token}"
@@ -62,7 +74,46 @@ def redirect(root, keys):
         (lite.HERE / path.name).write_text(text, encoding="utf8")
 
 
-def build(root, nsis, version):
+def compile_fixture(root, script):
+    (root / "fixture.nsi").write_text(script, encoding="ascii")
+    env = {k: v for k, v in os.environ.items() if k not in ("NSISDIR", "NSISCONFDIR")}
+    subprocess.run([root / "nsis-3.11/makensis.exe", "/NOCONFIG", "/WX", "/V2", "fixture.nsi"],
+                   cwd=root, env=env, check=True, **HIDDEN)
+
+
+def build_runtime(root, edge):
+    runtimes = root / "runtimes"
+    runtimes.mkdir()
+    runtime = runtimes / WEBVIEW
+    compile_fixture(root, f"""Unicode true
+RequestExecutionLevel user
+SilentInstall silent
+OutFile "runtimes\\{WEBVIEW}"
+VIProductVersion "1.0.0.0"
+VIAddVersionKey "ProductName" "Orbit offline runtime test fixture"
+VIAddVersionKey "FileDescription" "Mock runtime"
+VIAddVersionKey "FileVersion" "1.0.0.0"
+VIAddVersionKey "LegalCopyright" "Orbit test"
+Section
+  SetRegView 64
+  ReadRegDWORD $0 HKCU "{edge}" "FailRuntime"
+  StrCmp $0 "0" install
+  StrCmp $0 "2" done
+  SetErrorLevel 17
+  Quit
+  install:
+  WriteRegStr HKCU "{edge}" "pv" "{WEB_VERSION}"
+  done:
+SectionEnd
+""")
+    lock = {WEBVIEW: dict(sha256=lite.digest(runtime), bytes=runtime.stat().st_size,
+                          url="https://example.invalid/" + WEBVIEW,
+                          fileVersion="1.0.0.0", runtimeVersion=WEB_VERSION)}
+    (lite.HERE / "runtimes.json").write_text(json.dumps(lock), encoding="ascii")
+    return runtimes
+
+
+def build(root, nsis, version, runtimes):
     # Use the pinned NSIS compiler itself to produce a non-launching app
     # fixture with an actual four-part PE file version, not a text stub.
     script = f"""Unicode true
@@ -78,10 +129,7 @@ VIAddVersionKey "LegalCopyright" "Orbit test"
 Section
 SectionEnd
 """
-    (root / "fixture.nsi").write_text(script, encoding="ascii")
-    env = {k: v for k, v in os.environ.items() if k not in ("NSISDIR", "NSISCONFDIR")}
-    subprocess.run([root / "nsis-3.11/makensis.exe", "/NOCONFIG", "/WX", "/V2", "fixture.nsi"],
-                   cwd=root, env=env, check=True, **HIDDEN)
+    compile_fixture(root, script)
     (lite.DESKTOP / "package.json").write_text(json.dumps(dict(version=version)), encoding="ascii")
     release = lite.DESKTOP / "release" / version
     release.mkdir(parents=True)
@@ -93,7 +141,7 @@ SectionEnd
             archive.writestr("EasyTier-Orbit/" + name, data)
     (release / "SHA256SUMS").write_text(f"{lite.digest(portable)}  {portable.name}\n", encoding="ascii")
     with redirect_stdout(io.StringIO()):
-        lite.build(nsis, None)
+        lite.build(nsis, None, runtimes)
     setup, = (release / "publish").glob("*.exe")
     return setup, files
 
@@ -116,6 +164,8 @@ def edit(key, field, value=None):
     with winreg.CreateKeyEx(HKCU, key, 0, VIEW | winreg.KEY_SET_VALUE) as handle:
         if value is None:
             winreg.DeleteValue(handle, field)
+        elif isinstance(value, int):
+            winreg.SetValueEx(handle, field, 0, winreg.REG_DWORD, value)
         else:
             winreg.SetValueEx(handle, field, 0, winreg.REG_SZ, str(value))
 
@@ -135,8 +185,12 @@ def exercise(root, keys, nsis):
     app = local / "Programs/EasyTier Orbit"
     shortcut = menu / "EasyTier Orbit.lnk"
     key, run, history = (keys[name] for name in ("KEY", "RUNKEY", "HISTORY"))
-    old, old_files = build(root, nsis, OLD)
-    new, new_files = build(root, nsis, NEW)
+    edge = keys["EDGEKEY"]
+    edit(edge, "VCReady", 1)
+    edit(edge, "FailRuntime", 0)
+    runtimes = build_runtime(root, edge)
+    old, old_files = build(root, nsis, OLD, runtimes)
+    new, new_files = build(root, nsis, NEW, runtimes)
 
     def invoke(setup, expected=0, last=""):
         assert setup.resolve().is_relative_to(root)
@@ -147,6 +201,7 @@ def exercise(root, keys, nsis):
     def installed(version, files):
         record = values(key)
         assert record["InstallLocation"] == str(app)
+        assert record["DisplayName"] == "EasyTier Orbit"
         assert record["DisplayVersion"] == record["InstallVersion"] == version
         assert values(history)["HighestVersion"] == version
         assert shortcut.is_file() and (app / "Uninstall.exe").is_file()
@@ -170,6 +225,8 @@ def exercise(root, keys, nsis):
     invoke(old, last=f" /D={root / 'not-the-target'}")
     assert not (root / "not-the-target").exists()
     installed(OLD, old_files)
+    assert values(edge)["pv"] == WEB_VERSION and not list(app.rglob(WEBVIEW))
+    print("PASS missing WebView2 installed from the embedded mock, no runtime setup left in app")
     print("PASS foreign directory refused and per-user destination enforced")
 
     personal = {app / "core/custom.dll": b"private", note: b"note",
@@ -185,15 +242,34 @@ def exercise(root, keys, nsis):
             assert path.read_bytes() == data, path
         assert values(run)["EasyTierOrbit"] == startup
 
+    # Fail if an existing runtime is ever replaced or installed again.
+    existing = "165.1.2.3"
+    edit(edge, "pv", existing)
     for path in (app / APP, app / "Uninstall.exe", app / "README.md", shortcut):
         path.unlink()
     (app / "bundled-core/wintun.dll").write_bytes(b"damaged")
     invoke(old)
     installed(OLD, old_files)
     preserved()
+    assert values(edge)["pv"] == existing
     assert not list(app.parent.glob(".orbit-previous-*"))
     old_uninstaller = (app / "Uninstall.exe").read_bytes()
     print("PASS same-version repair restores missing files and keeps user data and startup")
+
+    edit(edge, "VCReady", 0)
+    refused(new, 71)
+    edit(edge, "VCReady", 1)
+    edit(edge, "pv")
+    edit(edge, "FailRuntime", 1)
+    refused(new, 72)
+    edit(edge, "FailRuntime", 2)  # installer returns success without registering a runtime
+    refused(new, 72)
+    installed(OLD, old_files)
+    preserved()
+    edit(edge, "FailRuntime", 0)
+    edit(edge, "pv", existing)
+    print("PASS installed WebView2 skipped, VC++ missing or WebView2 failure leaves Orbit intact")
+    print("PASS WebView2 success without a registered runtime is rejected")
 
     edit(key, "InstallLocation", root / "other")
     refused(new, 63)
@@ -239,6 +315,7 @@ def exercise(root, keys, nsis):
 
     # Pre-0.11.8 setups did not write InstallVersion. Other setups may have
     # updated the app in place, leaving the original uninstaller version.
+    edit(key, "DisplayName", "EasyTier Orbit (Lite)")
     edit(key, "InstallVersion")
     edit(history, "HighestVersion")
     invoke(new)
@@ -250,8 +327,11 @@ def exercise(root, keys, nsis):
             for p in backup.rglob("*") if p.is_file()} == {
                 n: data for n, data in old_files.items() if n.startswith("bundled-core/")}
     print("PASS previous core and Wintun match the expected rollback layout")
+    edit(edge, "pv")
     refused(old, 68)
-    print("PASS legacy registration, numeric 0.11.9 to 0.11.10 upgrade and downgrade guard")
+    assert "pv" not in values(edge), "downgrade attempted to install WebView2"
+    edit(edge, "pv", existing)
+    print("PASS legacy Lite registration renamed, numeric 0.11.9 to 0.11.10 upgrade and downgrade guard")
 
     # Run a copy synchronously. NSIS requires the final _?= parameter unquoted.
     uninstaller = root / "uninstall-test.exe"
@@ -299,7 +379,7 @@ def main():
         if any(s in str(root) for s in ('$', '"', "'", '!', chr(96))):
             raise SystemExit("Unsafe test root for NSIS string substitution")
         base = "Software\\OrbitSetupTest-" + uuid4().hex
-        keys = {name: base + "\\" + name for name in ("KEY", "RUNKEY", "HISTORY")}
+        keys = {name: base + "\\" + name for name in ("KEY", "RUNKEY", "HISTORY", "EDGEKEY")}
         redirect(root, keys)
         with zipfile.ZipFile(nsis) as archive:
             archive.extractall(root)

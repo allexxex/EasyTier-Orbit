@@ -58,6 +58,10 @@ class OrbitVersion(unittest.TestCase):
             self.assertIn("v0.11.6 及更早版本", (self.root / "README.md").read_text("utf8"))
             notes = (self.root / f"release/v{target}.md").read_text("utf8")
             self.assertIn("EasyTier/EasyTier/releases/tag/v" + core, notes)
+            self.assertIn(f"/download/v{target}/EasyTier-Orbit-{target}-Setup-x64.exe", notes)
+            self.assertNotIn("-Lite-Setup-", notes)
+            self.assertIn("WebView2", notes)
+            self.assertIn("https://aka.ms/vc14/vc_redist.x64.exe", notes)
             self.assertIn(f"/download/v{target}/et-orbit-{target}-linux-amd64.tar.gz", notes)
             for name in MATERIALS:
                 self.assertEqual((self.root / "release/materials" / target / name).read_bytes(),

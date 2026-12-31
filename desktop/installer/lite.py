@@ -1,4 +1,4 @@
-"""Build the per-user Lite installer from the already verified portable archive."""
+"""Build a per-user installer with the pinned WebView2 offline redistributable."""
 import argparse
 import hashlib
 import json
@@ -13,6 +13,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 DESKTOP = HERE.parent
 NSIS_PIN = "c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1"
+WEBVIEW = "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
 FILES = ("easytier-orbit.exe", "Import-Core.ps1", "README.md",
          "notices/THIRD-PARTY-NOTICES.zip", "notices/vue.txt", "notices/lucide-vue.txt",
          "notices/fontsource-variable-inter.txt", "notices/tauri-api-MIT.txt",
@@ -29,10 +30,11 @@ LICENSES = {"notices/nsis.txt": "COPYING", "notices/nsis-modern-ui-2.txt": "Docs
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def build(nsis, output):
+def build(nsis, output, runtimes):
     version = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))["version"]
     if (not re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}", version)
             or max(map(int, version.split("."))) > 65535):
@@ -43,7 +45,13 @@ def build(nsis, output):
         raise ValueError("NSIS 3.11 archive digest mismatch")
     root = DESKTOP / "release" / (output or version)
     portable = root / f"EasyTier-Orbit-{version}-win-x64.zip"
-    name = f"EasyTier-Orbit-{version}-Lite-Setup-x64.exe"
+    name = f"EasyTier-Orbit-{version}-Setup-x64.exe"
+    pins = json.loads((HERE / "runtimes.json").read_text(encoding="utf8"))
+    if set(pins) != {WEBVIEW} or {p.name for p in runtimes.iterdir()} != {WEBVIEW}:
+        raise ValueError("expected only the WebView2 x64 offline installer")
+    runtime = runtimes / WEBVIEW
+    if not runtime.is_file() or runtime.is_symlink() or runtime.stat().st_size != pins[WEBVIEW]["bytes"]:
+        raise ValueError("invalid WebView2 installer")
     line = f"{digest(portable)}  {portable.name}"
     if (root / "SHA256SUMS").read_text(encoding="ascii").strip() != line:
         raise ValueError("portable checksum mismatch")
@@ -55,6 +63,10 @@ def build(nsis, output):
         with zipfile.ZipFile(nsis) as z:
             z.extractall(work)
         tools = work / "nsis-3.11"
+        # Validate the private copy that makensis will actually embed.
+        shutil.copyfile(runtime, work / WEBVIEW)
+        if digest(work / WEBVIEW) != pins[WEBVIEW]["sha256"]:
+            raise ValueError("WebView2 offline installer digest mismatch")
         payload = work / "payload"
         (payload / "notices").mkdir(parents=True)
         (payload / "bundled-core").mkdir()
@@ -98,7 +110,7 @@ def build(nsis, output):
         with tempfile.TemporaryDirectory(dir=root, prefix="lite-") as out:
             staging = Path(out) / "publish"
             staging.mkdir()
-            shutil.copyfile(work / "Lite.exe", staging / name)
+            shutil.copyfile(work / "OrbitBuilt.exe", staging / name)
             shutil.copyfile(portable, staging / portable.name)
             if digest(staging / portable.name) != line.split()[0]:
                 raise ValueError("portable package changed")
@@ -111,6 +123,7 @@ def build(nsis, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--nsis", type=Path, required=True, help="pinned NSIS 3.11 ZIP")
+    parser.add_argument("--runtimes", type=Path, required=True, help="verified fetch-runtimes.ps1 output directory")
     parser.add_argument("--output", help="existing portable release directory name")
     args = parser.parse_args()
-    build(args.nsis, args.output)
+    build(args.nsis, args.output, args.runtimes)

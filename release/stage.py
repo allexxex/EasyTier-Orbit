@@ -1,10 +1,11 @@
 """Assemble tested artifacts. This process never receives the signing key."""
 from pathlib import Path
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from zipfile import ZipFile
 import base64
 import json
 import re
+import shutil
 import sys
 import tarfile
 
@@ -30,19 +31,41 @@ def check(ok, reason):
         raise ValueError(reason)
 
 
-def verified(directory):
+def windows_names(version):
+    prefix = f"EasyTier-Orbit-{version}-"
+    installer = "Setup-x64.exe" if int(version.split(".")[-1]) >= 10 else "Lite-Setup-x64.exe"
+    return {prefix + installer, prefix + "win-x64.zip"}
+
+
+def file_limit(name, version):
+    # Only the current installer carries the offline WebView2 redistributable.
+    webview = name == f"EasyTier-Orbit-{version}-Setup-x64.exe" and int(version.split(".")[-1]) >= 10
+    return (512 if webview else 128) * 1024**2
+
+
+def digest_file(path):
+    with path.open("rb") as f:
+        return file_digest(f, "sha256").hexdigest()
+
+
+def verified(directory, *, windows_version=None):
     paths = list(directory.rglob("SHA256SUMS"))
-    check(len(paths) == 1, "expected one checksum list per build")
+    check(len(paths) == 1 and not paths[0].is_symlink(), "expected one checksum list per build")
     files = {}
     for line in paths[0].read_text(encoding="utf-8-sig").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  ([a-zA-Z0-9][a-zA-Z0-9_.-]*)", line)
         check(match is not None, "invalid checksum format")
         digest, name = match.groups()
         path = paths[0].parent / name
+        limit = file_limit(name, windows_version) if windows_version else 128*1024**2
         check(name not in files and path.is_file() and not path.is_symlink()
-              and 0 < path.stat().st_size <= 128*1024**2, "invalid artifact " + name)
-        check(sha256(path.read_bytes()).hexdigest() == digest, "checksum mismatch " + name)
+              and 0 < path.stat().st_size <= limit, "invalid artifact " + name)
+        check(digest_file(path) == digest, "checksum mismatch " + name)
         files[name] = path
+    if windows_version:
+        check(set(files) == windows_names(windows_version), "unexpected Windows publish set")
+        check(all(not p.is_symlink() and (p.is_dir() or p == paths[0] or p in files.values())
+                  for p in directory.rglob("*")), "unlisted Windows artifact")
     return files
 
 
@@ -51,12 +74,10 @@ def prepare(tag, linux, windows, dest):
           "ref does not match build")
     check(json.loads((ROOT/"desktop/package.json").read_text())["version"] == VERSION, "desktop version")
     check((ROOT/"release"/(tag+".md")).is_file(), "release notes missing")
-    server, client = verified(linux), verified(windows)
+    server, client = verified(linux), verified(windows, windows_version=VERSION)
     portable = f"EasyTier-Orbit-{VERSION}-win-x64.zip"
-    setup = f"EasyTier-Orbit-{VERSION}-Lite-Setup-x64.exe"
     hub = f"et-orbit-{VERSION}-linux-amd64.tar.gz"
     relay = f"et-orbit-node-{VERSION}-linux-amd64.tar.gz"
-    check(set(client) == {portable,setup}, "unexpected Windows publish set")
     assets = {name:server[name] for name in [hub,relay,"install-relay.sh"]} | client
     for name, prefix in [(hub,hub[:-7]),(relay,"et-orbit-node-"+VERSION)]:
         with tarfile.open(assets[name],"r:gz") as archive:
@@ -82,7 +103,7 @@ def prepare(tag, linux, windows, dest):
     (dest/SOURCE).write_bytes(source)
     (dest/NOTICES).write_bytes(notices)
     for name,path in assets.items():
-        (dest/name).write_bytes(path.read_bytes())
+        shutil.copyfile(path, dest/name)
     checksums(dest)
 
 
@@ -93,7 +114,8 @@ def checksums(folder):
             continue
         check(path.is_file() and not path.is_symlink() and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*",path.name),
               "unexpected file in staging area")
-        rows.append(sha256(path.read_bytes()).hexdigest()+"  "+path.name+"\n")
+        check(0 < path.stat().st_size <= file_limit(path.name, VERSION), "invalid staging size " + path.name)
+        rows.append(digest_file(path)+"  "+path.name+"\n")
     (folder/"SHA256SUMS").write_text("".join(rows),encoding="ascii",newline="\n")
 
 

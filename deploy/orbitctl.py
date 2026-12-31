@@ -58,6 +58,25 @@ def plain(path):
     return stat.S_ISREG(path.lstat().st_mode)
 
 
+def upgrade_order(value):
+    """Order the supported historical builds: dev < dev.2 < dev.3 < final."""
+    require(re.fullmatch(SUPPORTED_VERSION, value), "version")
+    base, _, suffix = value.partition("-")
+    parts = base.split(".")
+    require(all(part == "0" or not part.startswith("0") for part in parts), "version")
+    return (*map(int, parts), ("dev", "dev.2", "dev.3", "").index(suffix))
+
+
+def check_manual_upgrade(current, source):
+    # release_path has already validated the active directory's random suffix.
+    # Refuse ambiguous state before staging files or stopping any services.
+    require(plain(current / "VERSION") and plain(source / "VERSION"), "unexpected_symlink")
+    installed = (current / "VERSION").read_text().strip()
+    require(installed == current.name.rsplit("-", 1)[0], "installed_version_mismatch")
+    requested = (source / "VERSION").read_text().strip()
+    require(upgrade_order(requested) >= upgrade_order(installed), "upgrade_downgrade_refused")
+
+
 def digest(path):
     require(plain(path), "unexpected_symlink")
     with path.open("rb") as stream:
@@ -730,6 +749,7 @@ def main():
             elif action=="recover":
                 recover(plan)
             elif action=="upgrade":
+                check_manual_upgrade(current, SRC)
                 mesh=read(ETC/"mesh.json")
                 items=inputs(SRC,plan,current)
                 if plan.hub:

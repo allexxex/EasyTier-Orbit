@@ -94,7 +94,7 @@ def _env(name):
 
 def _changes(old, new, cert, key):
     release = ctl.verify_site(old)
-    versions = ("0.10.0", "0.10.1", "0.11.0", "0.11.1", "0.11.2", "0.11.4", "0.11.5", "0.11.6", "0.11.7", "0.11.8", "0.11.9")
+    versions = ("0.10.0", "0.10.1", "0.11.0", "0.11.1", "0.11.2", "0.11.4", "0.11.5", "0.11.6", "0.11.7", "0.11.8", "0.11.9", "0.11.10")
     require(ctl.VERSION in versions and _read(release / "VERSION").strip().decode("ascii") in versions,
             "publish_wrong_version")
     require(not os.path.lexists(ctl.OPT / "previous"), "publish_existing_upgrade")
