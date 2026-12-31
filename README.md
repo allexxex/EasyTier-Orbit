@@ -4,13 +4,16 @@
 
 EasyTier Orbit 是一个基于 [EasyTier](https://github.com/EasyTier/EasyTier) 的自建游戏联机平台。玩家在 Windows 上输入房间号，就能和朋友通过虚拟局域网联机。房主可以在自己的 Debian 服务器上部署管理面板和中继。
 
-**[下载 Windows 安装版](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/EasyTier-Orbit-0.11.9-Lite-Setup-x64.exe)** · [便携版 ZIP](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/EasyTier-Orbit-0.11.9-win-x64.zip) · [版本说明](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.11.9) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)
+**[下载 Windows 安装版](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.10/EasyTier-Orbit-0.11.10-Setup-x64.exe)** · [便携版 ZIP](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.10/EasyTier-Orbit-0.11.10-win-x64.zip) · [版本说明](https://github.com/allexxex/EasyTier-Orbit/releases/tag/v0.11.10) · [反馈问题](https://github.com/allexxex/EasyTier-Orbit/issues)
 
-当前公开测试版为 **v0.11.9**。Windows x64 客户端内置 EasyTier 内核与 Wintun。自动更新清单已签名，安装器暂无代码签名。[下载校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/SHA256SUMS)
+当前公开测试版为 **v0.11.10**。Windows x64 客户端内置 EasyTier 内核与 Wintun。自动更新清单已签名，安装器暂无代码签名。[下载校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.10/SHA256SUMS)
 
 ## Windows 安装前检查
 
-**v0.11.9 的 Lite 安装版和便携 ZIP 都不含运行库。** 缺少组件时，请先安装微软的 [WebView2 Evergreen x64](https://developer.microsoft.com/microsoft-edge/webview2/#download) 和 [Visual C++ v14 x64](https://aka.ms/vc14/vc_redist.x64.exe)。如果启动时找不到 `VCRUNTIME140.dll` 或 `VCRUNTIME140_1.dll`，请安装或修复 VC++ x64。
+- **从 v0.11.10 起，安装版**含 WebView2 Evergreen x64 离线安装程序。系统已有 WebView2 时会跳过安装，缺少时自动补装。
+- **便携 ZIP** 不含 WebView2。请完整解压后运行，缺少时先安装 [WebView2 Evergreen x64](https://developer.microsoft.com/microsoft-edge/webview2/#download)。
+- **两种版本均不含 VC++ x64**，已有运行库时无需重复安装。如果安装器提示缺少运行库，或启动时找不到 `VCRUNTIME140.dll`、`VCRUNTIME140_1.dll`，请安装微软的 [Visual C++ v14 x64](https://aka.ms/vc14/vc_redist.x64.exe)，再点「重试」或重新启动客户端。离线电脑请提前下载。
+- v0.11.9 的 Lite 安装版与便携 ZIP 均未内置这两项运行库。
 
 [微软说明](https://learn.microsoft.com/zh-cn/microsoft-edge/webview2/concepts/distribution)指出，Windows 11 自带 WebView2，大多数 Windows 10 设备也已安装。精简、长期离线或受组织策略限制的系统可能缺少它。Windows 版本不能保证已装 [VC++ 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)。Debian 主控和中继均不需要这两项。
 
@@ -77,10 +80,10 @@ bash /root/install-orbit.sh --status
 bash /root/install-relay.sh --status
 ```
 
-在对应服务器执行各自的命令。主控脚本会从固定版本的 Release 下载 Linux 归档，核对大小和 SHA-256 后再运行。只验证下载可执行 `bash /root/install-orbit.sh --verify-only`。若服务器无法访问 GitHub，可在另一台电脑下载[主控脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-orbit.sh)、[主控归档](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/et-orbit-0.11.9-linux-amd64.tar.gz)或[中继脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-relay.sh)，再用二进制模式上传到服务器。
+在对应服务器执行各自的命令。主控脚本会从固定版本的 Release 下载 Linux 归档，核对大小和 SHA-256 后再运行。只验证下载可执行 `bash /root/install-orbit.sh --verify-only`。若服务器无法访问 GitHub，可在另一台电脑下载[主控脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-orbit.sh)、[主控归档](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.10/et-orbit-0.11.10-linux-amd64.tar.gz)或[中继脚本](https://raw.githubusercontent.com/allexxex/EasyTier-Orbit/main/scripts/install-relay.sh)，再用二进制模式上传到服务器。
 
 ```bash
-bash /root/install-orbit.sh --archive /root/et-orbit-0.11.9-linux-amd64.tar.gz
+bash /root/install-orbit.sh --archive /root/et-orbit-0.11.10-linux-amd64.tar.gz
 ```
 
 离线安装还需准备原版 EasyTier 组件，详见[部署手册](docs/INSTALL.zh-CN.md)。
@@ -95,15 +98,15 @@ bash /root/install-orbit.sh --archive /root/et-orbit-0.11.9-linux-amd64.tar.gz
 
 1. **主控**。v0.11.6 及更早版本需手动迁移一次。
 
-   在维护窗口下载 [Linux 主控包](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/et-orbit-0.11.9-linux-amd64.tar.gz) 和 [校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/SHA256SUMS)。校验并解压后，在解压目录执行 `python3 -IB orbitctl.py upgrade --apply`。
-2. **独立中继**。所有者在 Web「部署中继」勾选「加入面板统一更新」，为每台旧节点重新生成配置或接入码。按[中继迁移步骤](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.9/deploy/README.md#中继更新)完成一次绑定。
+   在维护窗口下载 [Linux 主控包](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.10/et-orbit-0.11.10-linux-amd64.tar.gz) 和 [校验清单](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.10/SHA256SUMS)。校验并解压后，在解压目录执行 `python3 -IB orbitctl.py upgrade --apply`。
+2. **独立中继**。所有者在 Web「部署中继」勾选「加入面板统一更新」，为每台旧节点重新生成配置或接入码。按[中继迁移步骤](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.10/deploy/README.md#中继更新)完成一次绑定。
 3. **Windows 客户端**。从旧版手动升级一次。之后在「设置 → 软件更新」选择自动检查、下载和断开连接后安装。EasyTier 内核开关在「设置 → EasyTier 内核」。
 
 服务器所有者打开 Web「全局设置」，可分别用「面板更新」控制主控、Web 和本机内核，用「中继更新」统一控制已绑定中继及其内核。自动更新默认关闭。稳定版通道不会接收预发布版，想体验测试版本请选公开测试通道。Windows 管理台只显示服务器更新状态。
 
 ## 文档与源码
 
-[Windows 使用说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.9/desktop/README.md) · [Linux 部署](docs/INSTALL.zh-CN.md) · [升级、备份与回退](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.9/deploy/README.md#运维) · [v0.11.9 源码](https://github.com/allexxex/EasyTier-Orbit/tree/v0.11.9) · [开发分支](https://github.com/allexxex/EasyTier-Orbit/tree/dev/0.11) · [历史版本](https://github.com/allexxex/EasyTier-Orbit/releases)
+[Windows 使用说明](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.10/desktop/README.md) · [Linux 部署](docs/INSTALL.zh-CN.md) · [升级、备份与回退](https://github.com/allexxex/EasyTier-Orbit/blob/v0.11.10/deploy/README.md#运维) · [v0.11.10 源码](https://github.com/allexxex/EasyTier-Orbit/tree/v0.11.10) · [开发分支](https://github.com/allexxex/EasyTier-Orbit/tree/dev/0.11) · [历史版本](https://github.com/allexxex/EasyTier-Orbit/releases)
 
 反馈问题前，请隐去服务器地址、房间号、设备标识和凭据。
 
@@ -111,4 +114,4 @@ bash /root/install-orbit.sh --archive /root/et-orbit-0.11.9-linux-amd64.tar.gz
 
 EasyTier Orbit 由社区独立维护。Orbit 自有代码采用 [MIT 许可证](LICENSE)。
 
-EasyTier 内核、Wintun 和其他第三方组件保留各自的许可证。[上游对应源码](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/EasyTier-2a1d058-source.tar.gz)和[第三方许可](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.9/THIRD-PARTY-NOTICES.zip)随版本提供。
+EasyTier 内核、Wintun 和其他第三方组件保留各自的许可证。[上游对应源码](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.10/EasyTier-2a1d058-source.tar.gz)和[第三方许可](https://github.com/allexxex/EasyTier-Orbit/releases/download/v0.11.10/THIRD-PARTY-NOTICES.zip)随版本提供。

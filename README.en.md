@@ -13,13 +13,15 @@ The screenshots show the Chinese interface with sample data. Select an image to 
 
 ## Windows requirements
 
-The **v0.11.9 Lite installer and portable ZIP** require both [WebView2 Evergreen x64](https://developer.microsoft.com/microsoft-edge/webview2/#download) and [Visual C++ v14 x64](https://aka.ms/vc14/vc_redist.x64.exe) on your PC. Neither runtime is bundled in v0.11.9.
+Starting with v0.11.10, **Setup** includes the WebView2 Evergreen x64 offline installer and runs it only if needed. The **portable ZIP** and the older v0.11.9 Lite installer require [WebView2 Evergreen x64](https://developer.microsoft.com/microsoft-edge/webview2/#download) to be installed separately.
+
+Both downloads require [Visual C++ v14 x64](https://aka.ms/vc14/vc_redist.x64.exe). If prompted, install it from Microsoft and select **Retry**. For offline PCs, download it in advance.
 
 [Windows 11 includes WebView2](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution), and most Windows 10 PCs already have it. Customized, offline or managed systems may lack it. Windows version alone does not guarantee that the VC++ runtime is installed. If `VCRUNTIME140.dll` or `VCRUNTIME140_1.dll` is missing, install or repair the x64 runtime. Debian servers and relays need neither component.
 
 ## Join a room
 
-1. Download the Windows x64 **Lite installer** or **portable ZIP** from [Releases](https://github.com/allexxex/EasyTier-Orbit/releases). Check the file against the release's `SHA256SUMS`. The installer does not have an Authenticode signature.
+1. Download the Windows x64 **installer** or **portable ZIP** from [Releases](https://github.com/allexxex/EasyTier-Orbit/releases). Check the file against the release's `SHA256SUMS`. The installer does not have an Authenticode signature.
 2. Install the client or extract the entire ZIP. Allow administrator access to create the virtual network adapter. EasyTier and Wintun are bundled.
 3. Add the device endpoint supplied by your host. If the server uses a self-signed certificate, confirm its full SHA-256 fingerprint with your host before trusting it.
 4. Register your device, enter the room number and password if required, then use the other player's virtual IP address to connect in the game.
